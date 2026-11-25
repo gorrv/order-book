@@ -1,12 +1,70 @@
 #include "lob/order_book.hpp"
 
+#include <algorithm>
 #include <iterator>
 
 namespace lob {
 
+namespace {
+
+bool crosses(const NewOrder& taker, Price level_price) {
+    if (taker.side == Side::Sell) return taker.price <= level_price;
+    return taker.price >= level_price;
+}
+
+}  // namespace
+
 void OrderBook::add(const NewOrder& order, std::vector<Event>& events) {
     events.push_back(Accepted{order.id});
-    rest(order);
+    const Qty left = match(order, events);
+    if (left > 0) rest(order, left);
+}
+
+Qty OrderBook::match(const NewOrder& taker, std::vector<Event>& events) {
+    Qty left = taker.qty;
+
+    if (taker.side == Side::Sell) {
+        while (left > 0 && !bids_.empty() && crosses(taker, bids_.begin()->first)) {
+            Level& level = bids_.begin()->second;
+            Order& maker = level.queue.front();
+
+            const Qty traded = std::min(left, maker.remaining);
+            events.push_back(Fill{.maker = maker.id, .taker = taker.id,
+                                  .price = maker.price, .qty = traded});
+
+            left -= traded;
+            maker.remaining -= traded;
+            level.total -= traded;
+
+            if (maker.remaining == 0) {
+                index_.erase(maker.id);
+                level.queue.pop_front();
+                if (level.queue.empty()) bids_.erase(bids_.begin());
+            }
+        }
+    } else {
+        while (left > 0 && !asks_.empty() && crosses(taker, asks_.begin() -> first)) {
+            Level& level = asks_.begin()->second;
+            Order& maker = level.queue.front();
+
+            const Qty traded = std::min(left, maker.remaining);
+            events.push_back(Fill{.maker = maker.id, .taker = taker.id,
+                                  .price = maker.price, .qty = traded});
+
+            left -= traded;
+            maker.remaining -= traded;
+            level.total -= traded;
+
+            if (maker.remaining == 0) {
+                index_.erase(maker.id);
+                level.queue.pop_front();
+                if (level.queue.empty()) asks_.erase(asks_.begin());
+            }
+        }
+
+    }
+
+    return left;
 }
 
 std::optional<Price> OrderBook::best_bid() const {
@@ -36,14 +94,14 @@ Depth OrderBook::depth(std::size_t n) const {
     return out;
 }
 
-void OrderBook::rest(const NewOrder& order) {
+void OrderBook::rest(const NewOrder& order, Qty remaining) {
     if (order.side == Side::Buy) {
         Level& level = bids_[order.price];
         level.price = order.price;
         level.queue.push_back(Order{.id = order.id, .side = order.side, .price = order.price,
-                                    .remaining = order.qty, .original = order.qty,
+                                    .remaining = remaining, .original = order.qty,
                                     .tif = order.tif});
-        level.total += order.qty;
+        level.total += remaining;
         index_[order.id] = std::prev(level.queue.end());
 
 
@@ -51,9 +109,9 @@ void OrderBook::rest(const NewOrder& order) {
         Level& level = asks_[order.price];
         level.price = order.price;
         level.queue.push_back(Order{.id = order.id, .side = order.side, .price = order.price,
-                                    .remaining = order.qty, .original = order.qty,
+                                    .remaining = remaining, .original = order.qty,
                                     .tif = order.tif});
-        level.total += order.qty;
+        level.total += remaining;
         index_[order.id] = std::prev(level.queue.end());
     }
 }

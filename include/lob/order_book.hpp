@@ -101,7 +101,11 @@ public:
     Depth depth(std::size_t n) const;
 
 private:
-    void rest(const NewOrder& order);
+    // Trades the taker against the other side. Returns the quantity left over.
+    Qty match(const NewOrder& taker, std::vector<Event>& events);
+
+    // Puts what is left of an order in the book.
+    void rest(const NewOrder& order, Qty remaining);
 
     std::map<Price, Level, std::greater<Price>> bids_;
 

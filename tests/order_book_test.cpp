@@ -103,3 +103,149 @@ TEST(SampleBook, MatchesTheTableInSection2) {
     EXPECT_EQ(book.best_bid(), 4999);
     EXPECT_EQ(book.best_ask(), 5002);
 }
+
+// ---- Build step 3: one cross, one maker ----
+// Each test: one resting order, then one incoming order that trades with it.
+// `setup` swallows the events from building the book, so `events` holds only the
+// events of the order under test.
+
+TEST(Matching, SellExactlyFillsOneBid) {
+    OrderBook book;
+    std::vector<Event> setup, events;
+    book.add(limit(1, Side::Buy, 4999, 100), setup);
+
+    book.add(limit(2, Side::Sell, 4999, 100), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Accepted{2},
+                          Fill{.maker = 1, .taker = 2, .price = 4999, .qty = 100}}));
+    EXPECT_TRUE(book.depth(5).bids.empty());
+    EXPECT_TRUE(book.depth(5).asks.empty());
+}
+
+TEST(Matching, SellBiggerThanBidRestsTheLeftover) {
+    OrderBook book;
+    std::vector<Event> setup, events;
+    book.add(limit(1, Side::Buy, 4999, 100), setup);
+
+    // Willing to sell down to 4998, but the bid is 4999, so it trades at 4999.
+    book.add(limit(2, Side::Sell, 4998, 260), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Accepted{2},
+                          Fill{.maker = 1, .taker = 2, .price = 4999, .qty = 100}}));
+    EXPECT_TRUE(book.depth(5).bids.empty());
+    EXPECT_EQ(book.depth(5).asks, (std::vector<LevelView>{{4998, 160}}));
+}
+
+TEST(Matching, SellSmallerThanBidLeavesTheMakerTheRest) {
+    OrderBook book;
+    std::vector<Event> setup, events;
+    book.add(limit(1, Side::Buy, 4999, 100), setup);
+
+    book.add(limit(2, Side::Sell, 4999, 30), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Accepted{2},
+                          Fill{.maker = 1, .taker = 2, .price = 4999, .qty = 30}}));
+    EXPECT_EQ(book.depth(5).bids, (std::vector<LevelView>{{4999, 70}}));
+    EXPECT_TRUE(book.depth(5).asks.empty());
+}
+
+TEST(Matching, SellAboveTheBestBidDoesNotTrade) {
+    OrderBook book;
+    std::vector<Event> setup, events;
+    book.add(limit(1, Side::Buy, 4999, 100), setup);
+
+    book.add(limit(2, Side::Sell, 5000, 100), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{Accepted{2}}));
+    EXPECT_EQ(book.depth(5).bids, (std::vector<LevelView>{{4999, 100}}));
+    EXPECT_EQ(book.depth(5).asks, (std::vector<LevelView>{{5000, 100}}));
+}
+
+TEST(Matching, BuyExactlyFillsOneAsk) {
+    OrderBook book;
+    std::vector<Event> setup, events;
+    book.add(limit(1, Side::Sell, 5002, 100), setup);
+
+    book.add(limit(2, Side::Buy, 5002, 100), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                            Accepted{2},
+                            Fill{.maker = 1, .taker = 2, .price = 5002, .qty = 100}}));
+    EXPECT_TRUE(book.depth(5).bids.empty());
+    EXPECT_TRUE(book.depth(5).asks.empty());
+}
+
+TEST(Matching, BuyBiggerThanAskRestsTheLeftover) {
+    OrderBook book;
+    std::vector<Event> setup, events;
+    book.add(limit(1, Side::Sell, 5002, 100), setup);
+
+    book.add(limit(2, Side::Buy, 5003, 260), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                            Accepted{2},
+                            Fill{.maker = 1, .taker = 2, .price = 5002, .qty = 100}}));
+
+    EXPECT_EQ(book.depth(5).bids, (std::vector<LevelView>({{5003, 160}})));
+    EXPECT_TRUE(book.depth(5).asks.empty());
+}
+
+TEST(Matching, BuySmallerThanAskLeavesTheMakerTheRest) {
+    OrderBook book;
+    std::vector<Event> setup, events;
+    book.add(limit(1, Side::Sell, 5002, 100), setup);
+
+    book.add(limit(2, Side::Buy, 5002, 30), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                            Accepted{2},
+                            Fill{.maker = 1, .taker = 2, .price = 5002, .qty = 30}}));
+
+    EXPECT_TRUE(book.depth(5).bids.empty());
+    EXPECT_EQ(book.depth(5).asks, (std::vector<LevelView>({{5002, 70}})));
+}
+
+TEST(Matching, BuyBelowTheBestAskDoesNotTrade) {
+    OrderBook book;
+    std::vector<Event> setup, events;
+    book.add(limit(1, Side::Sell, 5002, 100), setup);
+
+    book.add(limit(2, Side::Buy, 5001, 100), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{Accepted{2}}));
+
+    EXPECT_EQ(book.depth(5).bids, (std::vector<LevelView>({{5001, 100}})));
+    EXPECT_EQ(book.depth(5).asks, (std::vector<LevelView>({{5002, 100}})));
+}
+
+TEST(Matching, SellLimitSweepsPartOfBestBid) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.add(limit(20, Side::Sell, 4998, 260), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                            Accepted{20},
+                            Fill{.maker = 8, .taker = 20, .price = 4999, .qty = 200},
+                            Fill{.maker = 14, .taker = 20, .price = 4999, .qty = 60}}));
+
+    EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{4999, 60}}));
+}
+
+TEST (Matching, BuyLimitSweepsPartOfBestAsk) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.add(limit(20, Side::Buy, 5002, 300), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                            Accepted{20},
+                            Fill{.maker = 7, .taker = 20, .price = 5002, .qty = 100},
+                            Fill{.maker = 11, .taker = 20, .price = 5002, .qty = 80}}));
+
+    EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{5002, 120}}));
+    EXPECT_EQ(book.depth(1).asks, (std::vector<LevelView>{{5003, 400}}));
+}
