@@ -1,16 +1,113 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <list>
+#include <map>
 #include <optional>
+#include <unordered_map>
+#include <variant>
+#include <vector>
 
 namespace lob {
 
-using Price = std::int64_t;  // ticks
+// Remember: prices are whole ticks (50.02 is stored as 5002), never floats.
+using Price   = std::int64_t;
+using Qty     = std::int64_t;
+using OrderId = std::uint64_t;
+
+enum class Side      : std::uint8_t { Buy, Sell };
+enum class OrderType : std::uint8_t { Limit, Market };
+enum class Tif       : std::uint8_t { GTC, IOC, FOK, DAY };
+
+enum class RejectReason : std::uint8_t {
+    UnknownId,
+    DuplicateId,
+    QuantityNotPositive,
+    InvalidPrice,
+    FokCannotFill,
+    MarketIntoEmptySide,
+};
+
+struct NewOrder {
+    OrderId id;
+    Side side;
+    OrderType type;
+    Price price;
+    Qty qty;
+    Tif tif;
+};
+
+// The operator== lines are what let tests compare lists of events with EXPECT_EQ.
+struct Accepted {
+    OrderId id;
+    bool operator==(const Accepted&) const = default;
+};
+struct Rejected {
+    OrderId id;
+    RejectReason reason;
+    bool operator==(const Rejected&) const = default;
+};
+struct Fill {
+    OrderId maker, taker;
+    Price price;
+    Qty qty;
+    bool operator==(const Fill&) const = default;
+};
+struct Cancelled {
+    OrderId id;
+    Qty remaining;
+    bool operator==(const Cancelled&) const = default;
+};
+struct Expired {
+    OrderId id;
+    bool operator==(const Expired&) const = default;
+};
+
+using Event = std::variant<Accepted, Rejected, Fill, Cancelled, Expired>;
+
+// One row of the depth view, and the whole view (best level first on both sides).
+struct LevelView {
+    Price price;
+    Qty total;
+    bool operator==(const LevelView&) const = default;
+};
+struct Depth {
+    std::vector<LevelView> bids, asks;
+};
+
+// A resting order, and all the resting orders at one price on one side.
+struct Order {
+    OrderId id;
+    Side side;
+    Price price;
+    Qty remaining;
+    Qty original;
+    Tif tif;
+};
+struct Level {
+    Price price = 0;
+    std::list<Order> queue;  // Remember: front is the oldest order, so it trades first.
+    Qty total = 0;
+};
 
 class OrderBook {
 public:
+    void add(const NewOrder& order, std::vector<Event>& events);
+
     std::optional<Price> best_bid() const;
     std::optional<Price> best_ask() const;
+    Depth depth(std::size_t n) const;
+
+private:
+    void rest(const NewOrder& order);
+
+    std::map<Price, Level, std::greater<Price>> bids_;
+
+    std::map<Price, Level> asks_;
+
+    std::unordered_map<OrderId, std::list<Order>::iterator> index_;
 };
 
 }  // namespace lob
