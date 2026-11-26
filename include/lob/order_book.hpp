@@ -99,6 +99,9 @@ public:
     // Takes a resting order out of the book. Unknown ids are rejected.
     void cancel(OrderId id, std::vector<Event>& events);
 
+    // Changes a resting order's price and/or quantity. qty is the new remaining quantity.
+    void modify(OrderId id, Price price, Qty qty, std::vector<Event>& events);
+
     std::optional<Price> best_bid() const;
     std::optional<Price> best_ask() const;
     Depth depth(std::size_t n) const;

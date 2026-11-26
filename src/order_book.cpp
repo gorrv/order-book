@@ -98,6 +98,41 @@ void OrderBook::cancel(OrderId id, std::vector<Event>& events) {
     events.push_back(Cancelled{id, remaining});
 }
 
+void OrderBook::modify(OrderId id, Price price, Qty qty, std::vector<Event>& events) {
+    const auto found = index_.find(id);
+    if (found == index_.end()) {
+        events.push_back(Rejected{id, RejectReason::UnknownId});
+        return;
+    }
+    if (qty < 0) {
+        events.push_back(Rejected{id, RejectReason::QuantityNotPositive});
+        return;
+    }
+    if (qty == 0) {
+        cancel(id, events);
+        return;
+    }
+
+    const auto where = found->second;
+
+    if (price == where->price && qty < where->remaining) {
+        const Qty reduction = where->remaining - qty;
+        where->remaining = qty;
+        if (where->side == Side::Sell) {
+            asks_.find(price)->second.total -= reduction;
+        } else {
+            bids_.find(price)->second.total -= reduction;
+        }
+        events.push_back(Accepted{id});
+        return;
+    }
+
+    const NewOrder again{.id = id, .side = where->side, .type = OrderType::Limit,
+                         .price = price, .qty = qty, .tif = where->tif};
+    cancel(id, events);
+    add(again, events);
+}
+
 std::optional<Price> OrderBook::best_bid() const {
 
     if (bids_.empty()) return std::nullopt;
