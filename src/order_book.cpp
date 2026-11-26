@@ -67,6 +67,37 @@ Qty OrderBook::match(const NewOrder& taker, std::vector<Event>& events) {
     return left;
 }
 
+void OrderBook::cancel(OrderId id, std::vector<Event>& events) {
+
+    const auto found = index_.find(id);
+
+    if (found == index_.end()) {
+        events.push_back(Rejected{id, RejectReason::UnknownId});
+        return;
+    }
+
+    const auto where = found->second;
+    const Price price = where->price;
+    const Qty remaining = where->remaining;
+
+    if (where->side == Side::Sell) {
+        const auto level_it = asks_.find(price);
+        Level& level = level_it->second;
+        level.total -= remaining;
+        level.queue.erase(where);
+        if (level.queue.empty()) asks_.erase(level_it);
+    } else {
+        const auto level_it = bids_.find(price);
+        Level& level = level_it->second;
+        level.total -= remaining;
+        level.queue.erase(where);
+        if (level.queue.empty()) bids_.erase(level_it);
+    }
+
+    index_.erase(found);
+    events.push_back(Cancelled{id, remaining});
+}
+
 std::optional<Price> OrderBook::best_bid() const {
 
     if (bids_.empty()) return std::nullopt;

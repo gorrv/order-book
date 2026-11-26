@@ -96,6 +96,9 @@ class OrderBook {
 public:
     void add(const NewOrder& order, std::vector<Event>& events);
 
+    // Takes a resting order out of the book. Unknown ids are rejected.
+    void cancel(OrderId id, std::vector<Event>& events);
+
     std::optional<Price> best_bid() const;
     std::optional<Price> best_ask() const;
     Depth depth(std::size_t n) const;

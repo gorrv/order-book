@@ -6,7 +6,6 @@
 
 using namespace lob;
 
-// A GTC limit order from four values, so the tests stay short.
 NewOrder limit(OrderId id, Side side, Price price, Qty qty) {
     return {.id = id, .side = side, .type = OrderType::Limit,
             .price = price, .qty = qty, .tif = Tif::GTC};
@@ -248,4 +247,82 @@ TEST (Matching, BuyLimitSweepsPartOfBestAsk) {
 
     EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{5002, 120}}));
     EXPECT_EQ(book.depth(1).asks, (std::vector<LevelView>{{5003, 400}}));
+}
+
+// ---- Build step 5: cancel ----
+
+// Worked example 8 from the guide.
+TEST(Cancel, OneOfTwoAsksAtALevelLeavesTheOther) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.cancel(11, events);
+
+    EXPECT_EQ(events, (std::vector<Event>{Cancelled{.id = 11, .remaining = 80}}));
+    EXPECT_EQ(book.depth(1).asks, (std::vector<LevelView>{{5002, 100}}));
+}
+
+TEST(Cancel, LastAskAtALevelRemovesTheLevel) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.cancel(12, events);
+
+    EXPECT_EQ(events, (std::vector<Event>{Cancelled{.id = 12, .remaining = 400}}));
+    EXPECT_EQ(book.depth(5).asks, (std::vector<LevelView>{{5002, 180}, {5003, 400}}));
+}
+
+TEST(Cancel, UnknownIdIsRejected) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.cancel(999, events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Rejected{.id = 999, .reason = RejectReason::UnknownId}}));
+    EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{4999, 320}}));
+    EXPECT_EQ(book.depth(1).asks, (std::vector<LevelView>{{5002, 180}}));
+}
+
+TEST(Cancel, AnOrderThatAlreadyFilledIsRejected) {
+    OrderBook book;
+    std::vector<Event> setup, events;
+    book.add(limit(1, Side::Buy, 4999, 100), setup);
+    book.add(limit(2, Side::Sell, 4999, 100), setup);
+
+    book.cancel(1, events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Rejected{.id = 1, .reason = RejectReason::UnknownId}}));
+}
+
+TEST(Cancel, OneOfTwoBidsAtALevelLeavesTheOther) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.cancel(14, events);
+
+    EXPECT_EQ(events, (std::vector<Event>{Cancelled{.id = 14, .remaining = 120}}));
+    EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{4999, 200}}));
+}
+
+TEST(Cancel, LastBidAtALevelRemovesTheLevel) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.cancel(5, events);
+
+    EXPECT_EQ(events, (std::vector<Event>{Cancelled{.id = 5, .remaining = 300}}));
+    EXPECT_EQ(book.depth(5).bids, (std::vector<LevelView>{{4999, 320}, {4997, 600}}));
+}
+
+TEST(Cancel, PartlyFilledBidReportsWhatIsLeft) {
+    OrderBook book = sample_book();
+    std::vector<Event> setup, events;
+
+    book.add(limit(20, Side::Sell, 4998, 260), setup);
+    book.cancel(14, events);
+
+    EXPECT_EQ(events, (std::vector<Event>{Cancelled{.id = 14, .remaining = 60}}));
+    EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{4998, 300}}));
 }
