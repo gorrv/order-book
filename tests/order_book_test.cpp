@@ -11,6 +11,13 @@ NewOrder limit(OrderId id, Side side, Price price, Qty qty) {
             .price = price, .qty = qty, .tif = Tif::GTC};
 }
 
+NewOrder market(OrderId id, Side side, Qty qty) {
+    return {.id = id, .side = side, .type = OrderType::Market,
+            .price = 0, .qty = qty, .tif = Tif::IOC};
+}
+
+// ---- Empty book ----
+
 TEST(EmptyBook, HasNoBestPrices) {
     lob::OrderBook book;
     EXPECT_FALSE(book.best_bid().has_value());
@@ -22,6 +29,8 @@ TEST(EmptyBook, DepthIsEmpty) {
     EXPECT_TRUE(book.depth(5).bids.empty());
     EXPECT_TRUE(book.depth(5).asks.empty());
 }
+
+// ---- Resting orders ----
 
 TEST(Resting, AddEmitsAccepted) {
     OrderBook book;
@@ -78,6 +87,8 @@ TEST(Resting, TwoBidsAtOnePriceShareOneLevel) {
     EXPECT_EQ(book.depth(5).bids, (std::vector<LevelView>{{4999, 320}}));
 }
 
+// ---- Sample book ----
+
 OrderBook sample_book() {
     OrderBook book;
     std::vector<Event> events;
@@ -102,6 +113,8 @@ TEST(SampleBook, MatchesTheTableInSection2) {
     EXPECT_EQ(book.best_bid(), 4999);
     EXPECT_EQ(book.best_ask(), 5002);
 }
+
+// ---- Matching ----
 
 TEST(Matching, SellExactlyFillsOneBid) {
     OrderBook book;
@@ -244,6 +257,8 @@ TEST (Matching, BuyLimitSweepsPartOfBestAsk) {
     EXPECT_EQ(book.depth(1).asks, (std::vector<LevelView>{{5003, 400}}));
 }
 
+// ---- Cancel ----
+
 TEST(Cancel, OneOfTwoAsksAtALevelLeavesTheOther) {
     OrderBook book = sample_book();
     std::vector<Event> events;
@@ -318,6 +333,8 @@ TEST(Cancel, PartlyFilledBidReportsWhatIsLeft) {
     EXPECT_EQ(events, (std::vector<Event>{Cancelled{.id = 14, .remaining = 60}}));
     EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{4998, 300}}));
 }
+
+// ---- Modify ----
 
 TEST(Modify, SizeDownKeepsQueuePosition) {
     OrderBook book = sample_book();
@@ -457,4 +474,77 @@ TEST(Modify, BidPriceChangeThatCrossesTradesAtOnce) {
                           Fill{.maker = 11, .taker = 8, .price = 5002, .qty = 80}}));
     EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{5002, 20}}));
     EXPECT_EQ(book.depth(1).asks, (std::vector<LevelView>{{5003, 400}}));
+}
+
+// ---- Market orders ----
+
+TEST(Market, SellFillsAcrossLevelsAtEachMakersPrice) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.add(market(20, Side::Sell, 400), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Accepted{20},
+                          Fill{.maker = 8, .taker = 20, .price = 4999, .qty = 200},
+                          Fill{.maker = 14, .taker = 20, .price = 4999, .qty = 120},
+                          Fill{.maker = 5, .taker = 20, .price = 4998, .qty = 80}}));
+    EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{4998, 220}}));
+    EXPECT_EQ(book.depth(1).asks, (std::vector<LevelView>{{5002, 180}}));
+}
+
+TEST(Market, SellIntoAnEmptyBidSideIsRejected) {
+    OrderBook book;
+    std::vector<Event> setup, events;
+    book.add(limit(1, Side::Sell, 5002, 100), setup);
+
+    book.add(market(20, Side::Sell, 50), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Rejected{.id = 20, .reason = RejectReason::MarketIntoEmptySide}}));
+    EXPECT_TRUE(book.depth(5).bids.empty());
+    EXPECT_EQ(book.depth(5).asks, (std::vector<LevelView>{{5002, 100}}));
+}
+
+TEST(Market, BuyFillsAcrossLevelsAtEachMakersPrice) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.add(market(20, Side::Buy, 500), events);
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Accepted{20},
+                          Fill{.maker = 7, .taker = 20, .price = 5002, .qty = 100},
+                          Fill{.maker = 11, .taker = 20, .price = 5002, .qty = 80},
+                          Fill{.maker = 9, .taker = 20, .price = 5003, .qty = 150},
+                          Fill{.maker = 15, .taker = 20, .price = 5003, .qty = 170}}));
+
+    EXPECT_EQ(book.depth(1).asks, (std::vector<LevelView>{{5003, 80}}));
+}
+
+TEST(Market, BuyIntoAnEmptyAskSideIsRejected) {
+    OrderBook book;
+    std::vector<Event> setup, events;
+    book.add(limit(1, Side::Buy, 4999, 100), setup);
+
+    book.add(market(20, Side::Buy, 50), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Rejected{.id = 20, .reason = RejectReason::MarketIntoEmptySide}}));
+    EXPECT_EQ(book.depth(5).bids, (std::vector<LevelView>{{4999, 100}}));
+    EXPECT_TRUE(book.depth(5).asks.empty());
+}
+
+TEST(Market, LeftoverIsCancelledNotRested) {
+    OrderBook book;
+    std::vector<Event> setup, events;
+    book.add(limit(1, Side::Sell, 5002, 100), setup);
+
+    book.add(market(20, Side::Buy, 260), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Accepted{20},
+                          Fill{.maker = 1, .taker = 20, .price = 5002, .qty = 100},
+                          Cancelled{.id = 20, .remaining = 160}}));
+    EXPECT_TRUE(book.depth(5).bids.empty());
+    EXPECT_TRUE(book.depth(5).asks.empty());
 }

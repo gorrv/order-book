@@ -8,6 +8,8 @@ namespace lob {
 namespace {
 
 bool crosses(const NewOrder& taker, Price level_price) {
+    // A market order has no price limit, so any price is acceptable to it.
+    if (taker.type == OrderType::Market) return true;
     if (taker.side == Side::Sell) return taker.price <= level_price;
     return taker.price >= level_price;
 }
@@ -15,9 +17,31 @@ bool crosses(const NewOrder& taker, Price level_price) {
 }  // namespace
 
 void OrderBook::add(const NewOrder& order, std::vector<Event>& events) {
+    if (order.type == OrderType::Market) {
+        // A market order needs someone to trade with. With nobody there it is refused
+        // before anything else happens, so there is no Accepted event either.
+        if (order.side == Side::Sell && bids_.empty()) {
+            events.push_back(Rejected{order.id, RejectReason::MarketIntoEmptySide});
+            return;
+        }
+        if (order.side == Side::Buy && asks_.empty()) {
+            events.push_back(Rejected{order.id, RejectReason::MarketIntoEmptySide});
+            return;
+        }
+    }
+
     events.push_back(Accepted{order.id});
     const Qty left = match(order, events);
-    if (left > 0) rest(order, left);
+
+    if (left > 0) {
+
+        if (order.type == OrderType::Market) {
+            events.push_back(Cancelled{order.id, left});
+
+        } else { 
+            rest(order, left);
+        }
+    }
 }
 
 Qty OrderBook::match(const NewOrder& taker, std::vector<Event>& events) {
