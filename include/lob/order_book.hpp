@@ -102,6 +102,9 @@ public:
     // Changes a resting order's price and/or quantity. qty is the new remaining quantity.
     void modify(OrderId id, Price price, Qty qty, std::vector<Event>& events);
 
+    // Ends the trading day: every resting DAY order expires.
+    void end_of_session(std::vector<Event>& events);
+
     std::optional<Price> best_bid() const;
     std::optional<Price> best_ask() const;
     Depth depth(std::size_t n) const;
@@ -109,6 +112,9 @@ public:
 private:
     // Trades the taker against the other side. Returns the quantity left over.
     Qty match(const NewOrder& taker, std::vector<Event>& events);
+
+    // How much the taker could trade right now. Stops counting once it has enough.
+    Qty available(const NewOrder& taker) const;
 
     // Puts what is left of an order in the book.
     void rest(const NewOrder& order, Qty remaining);

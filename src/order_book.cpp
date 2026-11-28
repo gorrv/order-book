@@ -30,16 +30,93 @@ void OrderBook::add(const NewOrder& order, std::vector<Event>& events) {
         }
     }
 
+    // Fill or kill: the whole order must be able to trade right now, or nothing happens.
+    // Remember: this check comes BEFORE matching, so a failed FOK leaves no fills behind.
+    if (order.tif == Tif::FOK && available(order) < order.qty) {
+        events.push_back(Rejected{order.id, RejectReason::FokCannotFill});
+        return;
+    }
+
     events.push_back(Accepted{order.id});
     const Qty left = match(order, events);
 
     if (left > 0) {
 
-        if (order.type == OrderType::Market) {
+        // Market and immediate-or-cancel orders never rest: the leftover is cancelled.
+        if (order.type == OrderType::Market || order.tif == Tif::IOC) {
             events.push_back(Cancelled{order.id, left});
 
         } else { 
             rest(order, left);
+        }
+    }
+}
+
+Qty OrderBook::available(const NewOrder& taker) const {
+    Qty sum = 0;
+
+    if (taker.side == Side::Sell) {
+        // Walk the bids from the best price down, adding up each level's total, and stop
+        // at the first price the taker won't accept or once there is enough.
+        for (const auto& [price, level] : bids_) {
+            if (sum >= taker.qty || !crosses(taker, price)) break;
+            sum += level.total;
+        }
+    } else {
+        for (const auto& [price, level] : asks_) {
+            if (sum >= taker.qty || !crosses(taker, price)) break;
+            sum += level.total;
+        }
+    }
+
+    return sum;
+}
+
+void OrderBook::end_of_session(std::vector<Event>& events) {
+
+    for (auto level_it = bids_.begin(); level_it != bids_.end();) {
+        Level& level = level_it->second;
+
+        for (auto it = level.queue.begin(); it != level.queue.end();) {
+            if (it->tif == Tif::DAY) {
+                events.push_back(Expired{it->id});
+                level.total -= it->remaining;
+                index_.erase(it->id);
+                it = level.queue.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
+        if (level.queue.empty()) {
+            level_it = bids_.erase(level_it);
+        } else {
+            ++level_it;
+        }
+    }
+
+
+    for (auto level_it = asks_.begin(); level_it != asks_.end();) {
+        Level& level = level_it->second;
+
+        for (auto it = level.queue.begin(); it != level.queue.end();) {
+            if (it->tif == Tif::DAY) {
+                events.push_back(Expired{it->id});
+                level.total -= it->remaining;
+                index_.erase(it->id);
+                // Remember: erasing kills `it`, so take the next position from erase
+                // itself. Writing ++it after an erase is the classic crash.
+                it = level.queue.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
+        // Same rule one level up: erase hands back the next level.
+        if (level.queue.empty()) {
+            level_it = asks_.erase(level_it);
+        } else {
+            ++level_it;
         }
     }
 }

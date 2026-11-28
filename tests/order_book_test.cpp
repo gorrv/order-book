@@ -6,9 +6,9 @@
 
 using namespace lob;
 
-NewOrder limit(OrderId id, Side side, Price price, Qty qty) {
+NewOrder limit(OrderId id, Side side, Price price, Qty qty, Tif tif = Tif::GTC) {
     return {.id = id, .side = side, .type = OrderType::Limit,
-            .price = price, .qty = qty, .tif = Tif::GTC};
+            .price = price, .qty = qty, .tif = tif};
 }
 
 NewOrder market(OrderId id, Side side, Qty qty) {
@@ -548,3 +548,137 @@ TEST(Market, LeftoverIsCancelledNotRested) {
     EXPECT_TRUE(book.depth(5).bids.empty());
     EXPECT_TRUE(book.depth(5).asks.empty());
 }
+
+// ---- IOC orders ----
+
+TEST(Ioc, FillsWhatItCanAndCancelsTheRest) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.add(limit(20, Side::Sell, 4999, 400, Tif::IOC), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Accepted{20},
+                          Fill{.maker = 8, .taker = 20, .price = 4999, .qty = 200},
+                          Fill{.maker = 14, .taker = 20, .price = 4999, .qty = 120},
+                          Cancelled{.id = 20, .remaining = 80}}));
+    EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{4998, 300}}));
+    EXPECT_EQ(book.depth(1).asks, (std::vector<LevelView>{{5002, 180}}));
+}
+
+TEST(Ioc, ThatFillsCompletelyHasNothingToCancel) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.add(limit(20, Side::Buy, 5002, 100, Tif::IOC), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Accepted{20},
+                          Fill{.maker = 7, .taker = 20, .price = 5002, .qty = 100}}));
+    EXPECT_EQ(book.depth(1).asks, (std::vector<LevelView>{{5002, 80}}));
+}
+
+TEST(Ioc, ThatCannotTradeIsCancelledInFull) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.add(limit(20, Side::Buy, 5000, 100, Tif::IOC), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{Accepted{20},
+                                          Cancelled{.id = 20, .remaining = 100}}));
+    EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{4999, 320}}));
+}
+
+// ---- FOK orders ----
+
+TEST(Fok, SellFillsCompletelyWhenEnoughIsAvailable) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.add(limit(20, Side::Sell, 4998, 500, Tif::FOK), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Accepted{20},
+                          Fill{.maker = 8, .taker = 20, .price = 4999, .qty = 200},
+                          Fill{.maker = 14, .taker = 20, .price = 4999, .qty = 120},
+                          Fill{.maker = 5, .taker = 20, .price = 4998, .qty = 180}}));
+    EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{4998, 120}}));
+}
+
+TEST(Fok, SellIsRejectedWhenNotEnoughIsAvailable) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.add(limit(20, Side::Sell, 4998, 700, Tif::FOK), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Rejected{.id = 20, .reason = RejectReason::FokCannotFill}}));
+    EXPECT_EQ(book.depth(3).bids,
+              (std::vector<LevelView>{{4999, 320}, {4998, 300}, {4997, 600}}));
+}
+
+TEST(Fok, BuyFillsCompletelyWhenEnoughIsAvailable) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.add(limit(20, Side::Buy, 5003, 550, Tif::FOK), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Accepted{20},
+                          Fill{.maker = 7, .taker = 20, .price = 5002, .qty = 100},
+                          Fill{.maker = 11, .taker = 20, .price = 5002, .qty = 80},
+                          Fill{.maker = 9, .taker = 20, .price = 5003, .qty = 150},
+                          Fill{.maker = 15, .taker = 20, .price = 5003, .qty = 220}}));
+    EXPECT_EQ(book.depth(1).asks, (std::vector<LevelView>{{5003, 30}}));
+}
+
+TEST(Fok, BuyIsRejectedWhenNotEnoughIsAvailable) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.add(limit(20, Side::Buy, 5003, 600, Tif::FOK), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Rejected{.id = 20, .reason = RejectReason::FokCannotFill}}));
+    EXPECT_EQ(book.depth(3).asks,
+              (std::vector<LevelView>{{5002, 180}, {5003, 400}, {5004, 400}}));
+}
+
+// ---- DAY orders ----
+
+TEST(Day, AsksExpireAtEndOfSessionAndOthersStay) {
+    OrderBook book;
+    std::vector<Event> setup, events, after;
+    book.add(limit(1, Side::Sell, 5002, 100), setup);
+    book.add(limit(2, Side::Sell, 5002, 50, Tif::DAY), setup);
+    book.add(limit(3, Side::Sell, 5003, 70, Tif::DAY), setup);
+    EXPECT_EQ(book.depth(5).asks, (std::vector<LevelView>{{5002, 150}, {5003, 70}}));
+
+    book.end_of_session(events);
+
+    EXPECT_EQ(events, (std::vector<Event>{Expired{2}, Expired{3}}));
+    EXPECT_EQ(book.depth(5).asks, (std::vector<LevelView>{{5002, 100}}));
+
+    book.cancel(2, after);
+    EXPECT_EQ(after, (std::vector<Event>{
+                         Rejected{.id = 2, .reason = RejectReason::UnknownId}}));
+}
+
+TEST(Day, BidsExpireAtEndOfSessionAndOthersStay) {
+    OrderBook book;
+    std::vector<Event> setup, events, after;
+    book.add(limit(1, Side::Buy, 4999, 100), setup);
+    book.add(limit(2, Side::Buy, 4999, 50, Tif::DAY), setup);
+    book.add(limit(3, Side::Buy, 4998, 70, Tif::DAY), setup);
+    EXPECT_EQ(book.depth(5).bids, (std::vector<LevelView>{{4999, 150}, {4998, 70}}));
+
+    book.end_of_session(events);
+
+    EXPECT_EQ(events, (std::vector<Event>{Expired{2}, Expired{3}}));
+    EXPECT_EQ(book.depth(5).bids, (std::vector<LevelView>{{4999, 100}}));
+
+    book.cancel(2, after);
+    EXPECT_EQ(after, (std::vector<Event>{
+                         Rejected{.id = 2, .reason = RejectReason::UnknownId}}));
+}
+
