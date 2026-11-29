@@ -1,0 +1,33 @@
+# The sample book from section 2 of the guide
+A,3,B,L,4997,500,GTC
+A,5,B,L,4998,300,GTC
+A,7,S,L,5002,100,GTC
+A,8,B,L,4999,200,GTC
+A,9,S,L,5003,150,GTC
+A,11,S,L,5002,80,GTC
+A,12,S,L,5004,400,GTC
+A,13,B,L,4997,100,GTC
+A,14,B,L,4999,120,GTC
+A,15,S,L,5003,250,GTC
+
+# A sell that sweeps part of the best bid
+A,20,S,L,4998,260,GTC
+
+# Cancel, then modify down (keeps its place) and up (goes to the back)
+C,11
+M,9,5003,100
+M,9,5003,200
+
+# Market, IOC, FOK and DAY orders
+A,21,B,M,0,150,IOC
+A,22,S,L,4999,100,IOC
+A,23,B,L,5003,1000,FOK
+A,24,B,L,5000,40,DAY
+
+# Rejections
+A,24,B,L,5000,40,GTC
+A,25,S,L,5010,0,GTC
+C,999
+
+# End of session
+E
