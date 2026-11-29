@@ -762,3 +762,57 @@ TEST(Validation, IdOfAFilledOrderCannotBeReused) {
     EXPECT_EQ(events, (std::vector<Event>{
                           Rejected{.id = 1, .reason = RejectReason::DuplicateId}}));
 }
+
+// ---- Invariants ----
+
+TEST(Invariants, HoldForAnAskOnlyBookThroughEveryKindOfMessage) {
+    OrderBook book;
+    std::vector<Event> events;
+    book.check_invariants();
+
+    book.add(limit(1, Side::Sell, 5002, 100), events);
+    book.check_invariants();
+    book.add(limit(2, Side::Sell, 5002, 50, Tif::DAY), events);
+    book.check_invariants();
+    book.add(limit(3, Side::Sell, 5003, 70), events);
+    book.check_invariants();
+
+    book.add(limit(4, Side::Buy, 5002, 120, Tif::IOC), events);  // fills #1, part of #2
+    book.check_invariants();
+    book.modify(3, 5003, 30, events);  // shrink in place
+    book.check_invariants();
+    book.modify(3, 5004, 30, events);  // move to a new level
+    book.check_invariants();
+    book.cancel(3, events);
+    book.check_invariants();
+    book.end_of_session(events);  // expires what is left of #2
+    book.check_invariants();
+
+    EXPECT_TRUE(book.depth(5).asks.empty());
+}
+
+TEST(Invariants, HoldForTheSampleBookThroughEveryKindOfMessage) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+    book.check_invariants();
+    
+    // Add a sell of 260 at 4998 (id 20)
+    book.add(limit(20, Side::Sell, 4998, 260), events);
+    book.check_invariants();
+    
+    // Cancel #5
+    book.cancel(5, events);
+    book.check_invariants();
+    
+    // Modify #3 to 4996 keeping 500
+    book.modify(3, 4996, 500, events);
+    book.check_invariants();
+    
+    // Market buy of 500 (id 21)
+    book.add(market(21, Side::Buy, 500), events);
+    book.check_invariants();
+    
+    // End of session
+    book.end_of_session(events);
+    book.check_invariants();
+}

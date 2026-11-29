@@ -110,6 +110,10 @@ public:
     std::optional<Price> best_ask() const;
     Depth depth(std::size_t n) const;
 
+    // Inspects the whole book and stops the program if anything is inconsistent.
+    // For tests: call it after every message. Too slow for benchmarks.
+    void check_invariants() const;
+
 private:
     // Handles an order that has already passed validation: FOK check, match, rest.
     void place(const NewOrder& order, std::vector<Event>& events);

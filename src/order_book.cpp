@@ -1,6 +1,8 @@
 #include "lob/order_book.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <iterator>
 
 namespace lob {
@@ -12,6 +14,15 @@ bool crosses(const NewOrder& taker, Price level_price) {
     if (taker.type == OrderType::Market) return true;
     if (taker.side == Side::Sell) return taker.price <= level_price;
     return taker.price >= level_price;
+}
+
+// Used by check_invariants: says which rule broke, then stops the program.
+// Not assert(), because assert is switched off in release builds and the tests run in
+// release as well.
+void require(bool ok, const char* rule) {
+    if (ok) return;
+    std::fprintf(stderr, "invariant violated: %s\n", rule);
+    std::abort();
 }
 
 }  // namespace
@@ -312,6 +323,64 @@ void OrderBook::rest(const NewOrder& order, Qty remaining) {
         level.total += remaining;
         index_[order.id] = std::prev(level.queue.end());
     }
+}
+
+void OrderBook::check_invariants() const {
+    // The book is not crossed. If it were, those two orders should already have traded.
+    if (!bids_.empty() && !asks_.empty()) {
+        require(bids_.begin()->first < asks_.begin()->first, "best bid is below best ask");
+    }
+
+    std::size_t resting = 0;  // how many orders are found by walking every queue
+
+    for (const auto& [price, level] : bids_) {
+        require(!level.queue.empty(), "a level is never empty");
+        require(level.price == price, "a level knows its own price");
+
+        Qty sum = 0;
+        for (auto it = level.queue.begin(); it != level.queue.end(); ++it) {
+            require(it->remaining > 0, "a resting order has quantity left");
+            require(it->remaining <= it->original, "remaining never exceeds original");
+            require(it->side == Side::Buy, "a bid is a buy order");
+            require(it->price == price, "an order sits at its own price");
+            require(it->tif != Tif::IOC && it->tif != Tif::FOK, "IOC and FOK never rest");
+
+            // The index entry for this id must point at exactly this order.
+            const auto found = index_.find(it->id);
+            require(found != index_.end() && found->second == it,
+                    "every resting order is in the index");
+
+            sum += it->remaining;
+            ++resting;
+        }
+        require(level.total == sum, "a level's total is the sum of its orders");
+    }
+
+    for (const auto& [price, level] : asks_) {
+        require(!level.queue.empty(), "a level is never empty");
+        require(level.price == price, "a level knows its own price");
+
+        Qty sum = 0;
+        for (auto it = level.queue.begin(); it != level.queue.end(); ++it) {
+            require(it->remaining > 0, "a resting order has quantity left");
+            require(it->remaining <= it->original, "remaining never exceeds original");
+            require(it->side == Side::Sell, "an ask is a sell order");
+            require(it->price == price, "an order sits at its own price");
+            require(it->tif != Tif::IOC && it->tif != Tif::FOK, "IOC and FOK never rest");
+
+            // The index entry for this id must point at exactly this order.
+            const auto found = index_.find(it->id);
+            require(found != index_.end() && found->second == it,
+                    "every resting order is in the index");
+
+            sum += it->remaining;
+            ++resting;
+        }
+        require(level.total == sum, "a level's total is the sum of its orders");
+    }
+
+    // The other direction: the index holds nothing except the orders found above.
+    require(index_.size() == resting, "every index entry points at a resting order");
 }
 
 }  // namespace lob
