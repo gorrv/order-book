@@ -17,6 +17,30 @@ bool crosses(const NewOrder& taker, Price level_price) {
 }  // namespace
 
 void OrderBook::add(const NewOrder& order, std::vector<Event>& events) {
+    // Validation. Bad input gets a Rejected event and nothing else happens. The book
+    // never crashes or throws on bad input.
+
+    if (seen_.contains(order.id)) {
+        events.push_back(Rejected{order.id, RejectReason::DuplicateId});
+        return;
+    }
+
+    seen_.insert(order.id);
+
+    if (order.qty <= 0) {
+        events.push_back(Rejected{order.id, RejectReason::QuantityNotPositive});
+        return;
+    }
+
+    if (order.type == OrderType::Limit && order.price <= 0) {
+        events.push_back(Rejected{order.id, RejectReason::InvalidPrice});
+        return;
+    }
+
+    place(order, events);
+}
+
+void OrderBook::place(const NewOrder& order, std::vector<Event>& events) {
     if (order.type == OrderType::Market) {
         // A market order needs someone to trade with. With nobody there it is refused
         // before anything else happens, so there is no Accepted event either.
@@ -213,6 +237,12 @@ void OrderBook::modify(OrderId id, Price price, Qty qty, std::vector<Event>& eve
         cancel(id, events);
         return;
     }
+    // Remember: check BEFORE cancelling. Cancelling first and then finding the new
+    // price is bad would leave the order gone with nothing in its place.
+    if (price <= 0) {
+        events.push_back(Rejected{id, RejectReason::InvalidPrice});
+        return;
+    }
 
     const auto where = found->second;
 
@@ -231,7 +261,8 @@ void OrderBook::modify(OrderId id, Price price, Qty qty, std::vector<Event>& eve
     const NewOrder again{.id = id, .side = where->side, .type = OrderType::Limit,
                          .price = price, .qty = qty, .tif = where->tif};
     cancel(id, events);
-    add(again, events);
+    // place, not add: the order keeps its id, and add would reject that id as a repeat.
+    place(again, events);
 }
 
 std::optional<Price> OrderBook::best_bid() const {

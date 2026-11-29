@@ -7,6 +7,7 @@
 #include <map>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 
@@ -110,6 +111,9 @@ public:
     Depth depth(std::size_t n) const;
 
 private:
+    // Handles an order that has already passed validation: FOK check, match, rest.
+    void place(const NewOrder& order, std::vector<Event>& events);
+
     // Trades the taker against the other side. Returns the quantity left over.
     Qty match(const NewOrder& taker, std::vector<Event>& events);
 
@@ -124,6 +128,9 @@ private:
     std::map<Price, Level> asks_;
 
     std::unordered_map<OrderId, std::list<Order>::iterator> index_;
+
+    // Every order id that add() has ever been given, so none can be used twice.
+    std::unordered_set<OrderId> seen_;
 };
 
 }  // namespace lob

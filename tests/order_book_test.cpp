@@ -682,3 +682,83 @@ TEST(Day, BidsExpireAtEndOfSessionAndOthersStay) {
                          Rejected{.id = 2, .reason = RejectReason::UnknownId}}));
 }
 
+// ---- Validation ----
+
+TEST(Validation, ZeroQuantityIsRejected) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.add(limit(20, Side::Buy, 5002, 0), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Rejected{.id = 20, .reason = RejectReason::QuantityNotPositive}}));
+    EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{4999, 320}}));
+    EXPECT_EQ(book.depth(1).asks, (std::vector<LevelView>{{5002, 180}}));
+}
+
+TEST(Validation, NegativeQuantityIsRejected) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.add(limit(20, Side::Sell, 4999, -50), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Rejected{.id = 20, .reason = RejectReason::QuantityNotPositive}}));
+    EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{4999, 320}}));
+    EXPECT_EQ(book.depth(1).asks, (std::vector<LevelView>{{5002, 180}}));
+}
+
+TEST(Validation, ModifyToAnInvalidPriceIsRejectedAndLeavesTheOrderAlone) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.modify(9, 0, 100, events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Rejected{.id = 9, .reason = RejectReason::InvalidPrice}}));
+    EXPECT_EQ(book.depth(2).asks, (std::vector<LevelView>{{5002, 180}, {5003, 400}}));
+}
+
+TEST(Validation, ZeroPriceLimitIsRejected) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.add(limit(20, Side::Buy, 0, 100), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                      Rejected{.id = 20, .reason = RejectReason::InvalidPrice}}));
+}
+
+TEST(Validation, NegativePriceLimitIsRejected) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.add(limit(20, Side::Sell, -5, 100), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                      Rejected{.id = 20, .reason = RejectReason::InvalidPrice}}));
+}
+
+TEST(Validation, IdOfARestingOrderCannotBeReused) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    book.add(limit(9, Side::Buy, 4990, 10), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                      Rejected{.id = 9, .reason = RejectReason::DuplicateId}}));
+    EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{4999, 320}}));
+    EXPECT_EQ(book.depth(1).asks, (std::vector<LevelView>{{5002, 180}}));
+}
+
+TEST(Validation, IdOfAFilledOrderCannotBeReused) {
+    OrderBook book;
+    std::vector<Event> setup, events;
+    book.add(limit(1, Side::Buy, 4999, 100), setup);
+    book.add(limit(2, Side::Sell, 4999, 100), setup);
+
+    book.add(limit(1, Side::Buy, 4990, 10), events);
+
+    EXPECT_EQ(events, (std::vector<Event>{
+                          Rejected{.id = 1, .reason = RejectReason::DuplicateId}}));
+}
