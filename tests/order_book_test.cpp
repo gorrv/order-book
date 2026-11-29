@@ -36,6 +36,7 @@ TEST(Resting, AddEmitsAccepted) {
     OrderBook book;
     std::vector<Event> events;
     book.add(limit(1, Side::Sell, 5002, 100), events);
+    book.check_invariants();
     EXPECT_EQ(events, (std::vector<Event>{Accepted{1}}));
 }
 
@@ -43,8 +44,11 @@ TEST(Resting, AsksAreListedLowestFirst) {
     OrderBook book;
     std::vector<Event> events;
     book.add(limit(1, Side::Sell, 5003, 150), events);
+    book.check_invariants();
     book.add(limit(2, Side::Sell, 5002, 100), events);
+    book.check_invariants();
     book.add(limit(3, Side::Sell, 5004, 400), events);
+    book.check_invariants();
     EXPECT_EQ(book.depth(3).asks,
               (std::vector<LevelView>{{5002, 100}, {5003, 150}, {5004, 400}}));
     EXPECT_EQ(book.best_ask(), 5002);
@@ -54,7 +58,9 @@ TEST(Resting, TwoAsksAtOnePriceShareOneLevel) {
     OrderBook book;
     std::vector<Event> events;
     book.add(limit(1, Side::Sell, 5003, 150), events);
+    book.check_invariants();
     book.add(limit(2, Side::Sell, 5003, 250), events);
+    book.check_invariants();
     EXPECT_EQ(book.depth(5).asks, (std::vector<LevelView>{{5003, 400}}));
 }
 
@@ -62,8 +68,11 @@ TEST(Resting, DepthReturnsAtMostNLevels) {
     OrderBook book;
     std::vector<Event> events;
     book.add(limit(1, Side::Sell, 5002, 100), events);
+    book.check_invariants();
     book.add(limit(2, Side::Sell, 5003, 150), events);
+    book.check_invariants();
     book.add(limit(3, Side::Sell, 5004, 400), events);
+    book.check_invariants();
     EXPECT_EQ(book.depth(2).asks.size(), 2u);
     EXPECT_EQ(book.depth(10).asks.size(), 3u);
 }
@@ -72,8 +81,11 @@ TEST(Resting, BidsAreListedHighestFirst) {
     OrderBook book;
     std::vector<Event> events;
     book.add(limit(1, Side::Buy, 4998, 150), events);
+    book.check_invariants();
     book.add(limit(2, Side::Buy, 4999, 100), events);
+    book.check_invariants();
     book.add(limit(3, Side::Buy, 4997, 400), events);
+    book.check_invariants();
     EXPECT_EQ(book.depth(3).bids, (std::vector<LevelView>{{4999, 100}, {4998, 150}, {4997, 400}}));
     EXPECT_EQ(book.best_bid(), 4999);
 }
@@ -83,7 +95,9 @@ TEST(Resting, TwoBidsAtOnePriceShareOneLevel) {
     OrderBook book;
     std::vector<Event> events;
     book.add(limit(1,Side::Buy,4999,200), events);
+    book.check_invariants();
     book.add(limit(2,Side::Buy,4999,120), events);
+    book.check_invariants();
     EXPECT_EQ(book.depth(5).bids, (std::vector<LevelView>{{4999, 320}}));
 }
 
@@ -102,6 +116,7 @@ OrderBook sample_book() {
     book.add(limit(13, Side::Buy, 4997, 100), events);
     book.add(limit(14, Side::Buy, 4999, 120), events);
     book.add(limit(15, Side::Sell, 5003, 250), events);
+    book.check_invariants();
     return book;
 }
 
@@ -120,8 +135,10 @@ TEST(Matching, SellExactlyFillsOneBid) {
     OrderBook book;
     std::vector<Event> setup, events;
     book.add(limit(1, Side::Buy, 4999, 100), setup);
+    book.check_invariants();
 
     book.add(limit(2, Side::Sell, 4999, 100), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Accepted{2},
@@ -134,9 +151,11 @@ TEST(Matching, SellBiggerThanBidRestsTheLeftover) {
     OrderBook book;
     std::vector<Event> setup, events;
     book.add(limit(1, Side::Buy, 4999, 100), setup);
+    book.check_invariants();
 
     // Willing to sell down to 4998, but the bid is 4999, so it trades at 4999.
     book.add(limit(2, Side::Sell, 4998, 260), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Accepted{2},
@@ -149,8 +168,10 @@ TEST(Matching, SellSmallerThanBidLeavesTheMakerTheRest) {
     OrderBook book;
     std::vector<Event> setup, events;
     book.add(limit(1, Side::Buy, 4999, 100), setup);
+    book.check_invariants();
 
     book.add(limit(2, Side::Sell, 4999, 30), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Accepted{2},
@@ -163,8 +184,10 @@ TEST(Matching, SellAboveTheBestBidDoesNotTrade) {
     OrderBook book;
     std::vector<Event> setup, events;
     book.add(limit(1, Side::Buy, 4999, 100), setup);
+    book.check_invariants();
 
     book.add(limit(2, Side::Sell, 5000, 100), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{Accepted{2}}));
     EXPECT_EQ(book.depth(5).bids, (std::vector<LevelView>{{4999, 100}}));
@@ -175,8 +198,10 @@ TEST(Matching, BuyExactlyFillsOneAsk) {
     OrderBook book;
     std::vector<Event> setup, events;
     book.add(limit(1, Side::Sell, 5002, 100), setup);
+    book.check_invariants();
 
     book.add(limit(2, Side::Buy, 5002, 100), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                             Accepted{2},
@@ -189,8 +214,10 @@ TEST(Matching, BuyBiggerThanAskRestsTheLeftover) {
     OrderBook book;
     std::vector<Event> setup, events;
     book.add(limit(1, Side::Sell, 5002, 100), setup);
+    book.check_invariants();
 
     book.add(limit(2, Side::Buy, 5003, 260), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                             Accepted{2},
@@ -204,8 +231,10 @@ TEST(Matching, BuySmallerThanAskLeavesTheMakerTheRest) {
     OrderBook book;
     std::vector<Event> setup, events;
     book.add(limit(1, Side::Sell, 5002, 100), setup);
+    book.check_invariants();
 
     book.add(limit(2, Side::Buy, 5002, 30), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                             Accepted{2},
@@ -219,8 +248,10 @@ TEST(Matching, BuyBelowTheBestAskDoesNotTrade) {
     OrderBook book;
     std::vector<Event> setup, events;
     book.add(limit(1, Side::Sell, 5002, 100), setup);
+    book.check_invariants();
 
     book.add(limit(2, Side::Buy, 5001, 100), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{Accepted{2}}));
 
@@ -233,6 +264,7 @@ TEST(Matching, SellLimitSweepsPartOfBestBid) {
     std::vector<Event> events;
 
     book.add(limit(20, Side::Sell, 4998, 260), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                             Accepted{20},
@@ -247,6 +279,7 @@ TEST (Matching, BuyLimitSweepsPartOfBestAsk) {
     std::vector<Event> events;
 
     book.add(limit(20, Side::Buy, 5002, 300), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                             Accepted{20},
@@ -264,6 +297,7 @@ TEST(Cancel, OneOfTwoAsksAtALevelLeavesTheOther) {
     std::vector<Event> events;
 
     book.cancel(11, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{Cancelled{.id = 11, .remaining = 80}}));
     EXPECT_EQ(book.depth(1).asks, (std::vector<LevelView>{{5002, 100}}));
@@ -274,6 +308,7 @@ TEST(Cancel, LastAskAtALevelRemovesTheLevel) {
     std::vector<Event> events;
 
     book.cancel(12, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{Cancelled{.id = 12, .remaining = 400}}));
     EXPECT_EQ(book.depth(5).asks, (std::vector<LevelView>{{5002, 180}, {5003, 400}}));
@@ -284,6 +319,7 @@ TEST(Cancel, UnknownIdIsRejected) {
     std::vector<Event> events;
 
     book.cancel(999, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Rejected{.id = 999, .reason = RejectReason::UnknownId}}));
@@ -295,9 +331,12 @@ TEST(Cancel, AnOrderThatAlreadyFilledIsRejected) {
     OrderBook book;
     std::vector<Event> setup, events;
     book.add(limit(1, Side::Buy, 4999, 100), setup);
+    book.check_invariants();
     book.add(limit(2, Side::Sell, 4999, 100), setup);
+    book.check_invariants();
 
     book.cancel(1, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Rejected{.id = 1, .reason = RejectReason::UnknownId}}));
@@ -308,6 +347,7 @@ TEST(Cancel, OneOfTwoBidsAtALevelLeavesTheOther) {
     std::vector<Event> events;
 
     book.cancel(14, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{Cancelled{.id = 14, .remaining = 120}}));
     EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{4999, 200}}));
@@ -318,6 +358,7 @@ TEST(Cancel, LastBidAtALevelRemovesTheLevel) {
     std::vector<Event> events;
 
     book.cancel(5, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{Cancelled{.id = 5, .remaining = 300}}));
     EXPECT_EQ(book.depth(5).bids, (std::vector<LevelView>{{4999, 320}, {4997, 600}}));
@@ -328,7 +369,9 @@ TEST(Cancel, PartlyFilledBidReportsWhatIsLeft) {
     std::vector<Event> setup, events;
 
     book.add(limit(20, Side::Sell, 4998, 260), setup);
+    book.check_invariants();
     book.cancel(14, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{Cancelled{.id = 14, .remaining = 60}}));
     EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{4998, 300}}));
@@ -341,11 +384,13 @@ TEST(Modify, SizeDownKeepsQueuePosition) {
     std::vector<Event> events, after;
 
     book.modify(9, 5003, 100, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{Accepted{9}}));
     EXPECT_EQ(book.depth(2).asks, (std::vector<LevelView>{{5002, 180}, {5003, 350}}));
 
     book.add(limit(20, Side::Buy, 5003, 280), after);
+    book.check_invariants();
     EXPECT_EQ(after, (std::vector<Event>{
                          Accepted{20},
                          Fill{.maker = 7, .taker = 20, .price = 5002, .qty = 100},
@@ -359,12 +404,14 @@ TEST(Modify, SizeUpGoesToTheBackOfTheQueue) {
     std::vector<Event> events, after;
 
     book.modify(9, 5003, 200, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{Cancelled{.id = 9, .remaining = 150},
                                           Accepted{9}}));
     EXPECT_EQ(book.depth(2).asks, (std::vector<LevelView>{{5002, 180}, {5003, 450}}));
 
     book.add(limit(20, Side::Buy, 5003, 280), after);
+    book.check_invariants();
     EXPECT_EQ(after, (std::vector<Event>{
                          Accepted{20},
                          Fill{.maker = 7, .taker = 20, .price = 5002, .qty = 100},
@@ -377,6 +424,7 @@ TEST(Modify, PriceChangeMovesTheOrderToANewLevel) {
     std::vector<Event> events;
 
     book.modify(12, 5005, 400, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{Cancelled{.id = 12, .remaining = 400},
                                           Accepted{12}}));
@@ -389,6 +437,7 @@ TEST(Modify, QuantityZeroCancels) {
     std::vector<Event> events;
 
     book.modify(11, 5002, 0, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{Cancelled{.id = 11, .remaining = 80}}));
     EXPECT_EQ(book.depth(1).asks, (std::vector<LevelView>{{5002, 100}}));
@@ -399,6 +448,7 @@ TEST(Modify, PriceChangeThatCrossesTradesAtOnce) {
     std::vector<Event> events;
 
     book.modify(7, 4999, 100, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Cancelled{.id = 7, .remaining = 100},
@@ -413,6 +463,7 @@ TEST(Modify, UnknownIdIsRejected) {
     std::vector<Event> events;
 
     book.modify(999, 5000, 10, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Rejected{.id = 999, .reason = RejectReason::UnknownId}}));
@@ -423,6 +474,7 @@ TEST(Modify, NegativeQuantityIsRejected) {
     std::vector<Event> events;
 
     book.modify(9, 5003, -5, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Rejected{.id = 9, .reason = RejectReason::QuantityNotPositive}}));
@@ -434,11 +486,13 @@ TEST(Modify, SizeDownBidKeepsQueuePosition) {
     std::vector<Event> events, after;
 
     book.modify(8, 4999, 50, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{Accepted{8}}));
     EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{4999, 170}}));
 
     book.add(limit(20, Side::Sell, 4999, 100), after);
+    book.check_invariants();
     EXPECT_EQ(after, (std::vector<Event>{
                          Accepted{20},
                          Fill{.maker = 8, .taker = 20, .price = 4999, .qty = 50},
@@ -450,12 +504,14 @@ TEST(Modify, SizeUpBidGoesToTheBackOfTheQueue) {
     std::vector<Event> events, after;
 
     book.modify(8, 4999, 300, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{Cancelled{.id = 8, .remaining = 200},
                                           Accepted{8}}));
     EXPECT_EQ(book.depth(1).bids, (std::vector<LevelView>{{4999, 420}}));
 
     book.add(limit(20, Side::Sell, 4999, 100), after);
+    book.check_invariants();
     EXPECT_EQ(after, (std::vector<Event>{
                          Accepted{20},
                          Fill{.maker = 14, .taker = 20, .price = 4999, .qty = 100}}));
@@ -466,6 +522,7 @@ TEST(Modify, BidPriceChangeThatCrossesTradesAtOnce) {
     std::vector<Event> events;
 
     book.modify(8, 5002, 200, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Cancelled{.id = 8, .remaining = 200},
@@ -483,6 +540,7 @@ TEST(Market, SellFillsAcrossLevelsAtEachMakersPrice) {
     std::vector<Event> events;
 
     book.add(market(20, Side::Sell, 400), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Accepted{20},
@@ -497,8 +555,10 @@ TEST(Market, SellIntoAnEmptyBidSideIsRejected) {
     OrderBook book;
     std::vector<Event> setup, events;
     book.add(limit(1, Side::Sell, 5002, 100), setup);
+    book.check_invariants();
 
     book.add(market(20, Side::Sell, 50), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Rejected{.id = 20, .reason = RejectReason::MarketIntoEmptySide}}));
@@ -511,6 +571,7 @@ TEST(Market, BuyFillsAcrossLevelsAtEachMakersPrice) {
     std::vector<Event> events;
 
     book.add(market(20, Side::Buy, 500), events);
+    book.check_invariants();
     EXPECT_EQ(events, (std::vector<Event>{
                           Accepted{20},
                           Fill{.maker = 7, .taker = 20, .price = 5002, .qty = 100},
@@ -525,8 +586,10 @@ TEST(Market, BuyIntoAnEmptyAskSideIsRejected) {
     OrderBook book;
     std::vector<Event> setup, events;
     book.add(limit(1, Side::Buy, 4999, 100), setup);
+    book.check_invariants();
 
     book.add(market(20, Side::Buy, 50), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Rejected{.id = 20, .reason = RejectReason::MarketIntoEmptySide}}));
@@ -538,8 +601,10 @@ TEST(Market, LeftoverIsCancelledNotRested) {
     OrderBook book;
     std::vector<Event> setup, events;
     book.add(limit(1, Side::Sell, 5002, 100), setup);
+    book.check_invariants();
 
     book.add(market(20, Side::Buy, 260), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Accepted{20},
@@ -556,6 +621,7 @@ TEST(Ioc, FillsWhatItCanAndCancelsTheRest) {
     std::vector<Event> events;
 
     book.add(limit(20, Side::Sell, 4999, 400, Tif::IOC), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Accepted{20},
@@ -571,6 +637,7 @@ TEST(Ioc, ThatFillsCompletelyHasNothingToCancel) {
     std::vector<Event> events;
 
     book.add(limit(20, Side::Buy, 5002, 100, Tif::IOC), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Accepted{20},
@@ -583,6 +650,7 @@ TEST(Ioc, ThatCannotTradeIsCancelledInFull) {
     std::vector<Event> events;
 
     book.add(limit(20, Side::Buy, 5000, 100, Tif::IOC), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{Accepted{20},
                                           Cancelled{.id = 20, .remaining = 100}}));
@@ -596,6 +664,7 @@ TEST(Fok, SellFillsCompletelyWhenEnoughIsAvailable) {
     std::vector<Event> events;
 
     book.add(limit(20, Side::Sell, 4998, 500, Tif::FOK), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Accepted{20},
@@ -610,6 +679,7 @@ TEST(Fok, SellIsRejectedWhenNotEnoughIsAvailable) {
     std::vector<Event> events;
 
     book.add(limit(20, Side::Sell, 4998, 700, Tif::FOK), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Rejected{.id = 20, .reason = RejectReason::FokCannotFill}}));
@@ -622,6 +692,7 @@ TEST(Fok, BuyFillsCompletelyWhenEnoughIsAvailable) {
     std::vector<Event> events;
 
     book.add(limit(20, Side::Buy, 5003, 550, Tif::FOK), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Accepted{20},
@@ -637,6 +708,7 @@ TEST(Fok, BuyIsRejectedWhenNotEnoughIsAvailable) {
     std::vector<Event> events;
 
     book.add(limit(20, Side::Buy, 5003, 600, Tif::FOK), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Rejected{.id = 20, .reason = RejectReason::FokCannotFill}}));
@@ -650,16 +722,21 @@ TEST(Day, AsksExpireAtEndOfSessionAndOthersStay) {
     OrderBook book;
     std::vector<Event> setup, events, after;
     book.add(limit(1, Side::Sell, 5002, 100), setup);
+    book.check_invariants();
     book.add(limit(2, Side::Sell, 5002, 50, Tif::DAY), setup);
+    book.check_invariants();
     book.add(limit(3, Side::Sell, 5003, 70, Tif::DAY), setup);
+    book.check_invariants();
     EXPECT_EQ(book.depth(5).asks, (std::vector<LevelView>{{5002, 150}, {5003, 70}}));
 
     book.end_of_session(events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{Expired{2}, Expired{3}}));
     EXPECT_EQ(book.depth(5).asks, (std::vector<LevelView>{{5002, 100}}));
 
     book.cancel(2, after);
+    book.check_invariants();
     EXPECT_EQ(after, (std::vector<Event>{
                          Rejected{.id = 2, .reason = RejectReason::UnknownId}}));
 }
@@ -668,16 +745,21 @@ TEST(Day, BidsExpireAtEndOfSessionAndOthersStay) {
     OrderBook book;
     std::vector<Event> setup, events, after;
     book.add(limit(1, Side::Buy, 4999, 100), setup);
+    book.check_invariants();
     book.add(limit(2, Side::Buy, 4999, 50, Tif::DAY), setup);
+    book.check_invariants();
     book.add(limit(3, Side::Buy, 4998, 70, Tif::DAY), setup);
+    book.check_invariants();
     EXPECT_EQ(book.depth(5).bids, (std::vector<LevelView>{{4999, 150}, {4998, 70}}));
 
     book.end_of_session(events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{Expired{2}, Expired{3}}));
     EXPECT_EQ(book.depth(5).bids, (std::vector<LevelView>{{4999, 100}}));
 
     book.cancel(2, after);
+    book.check_invariants();
     EXPECT_EQ(after, (std::vector<Event>{
                          Rejected{.id = 2, .reason = RejectReason::UnknownId}}));
 }
@@ -689,6 +771,7 @@ TEST(Validation, ZeroQuantityIsRejected) {
     std::vector<Event> events;
 
     book.add(limit(20, Side::Buy, 5002, 0), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Rejected{.id = 20, .reason = RejectReason::QuantityNotPositive}}));
@@ -701,6 +784,7 @@ TEST(Validation, NegativeQuantityIsRejected) {
     std::vector<Event> events;
 
     book.add(limit(20, Side::Sell, 4999, -50), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Rejected{.id = 20, .reason = RejectReason::QuantityNotPositive}}));
@@ -713,6 +797,7 @@ TEST(Validation, ModifyToAnInvalidPriceIsRejectedAndLeavesTheOrderAlone) {
     std::vector<Event> events;
 
     book.modify(9, 0, 100, events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Rejected{.id = 9, .reason = RejectReason::InvalidPrice}}));
@@ -724,6 +809,7 @@ TEST(Validation, ZeroPriceLimitIsRejected) {
     std::vector<Event> events;
 
     book.add(limit(20, Side::Buy, 0, 100), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                       Rejected{.id = 20, .reason = RejectReason::InvalidPrice}}));
@@ -734,6 +820,7 @@ TEST(Validation, NegativePriceLimitIsRejected) {
     std::vector<Event> events;
 
     book.add(limit(20, Side::Sell, -5, 100), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                       Rejected{.id = 20, .reason = RejectReason::InvalidPrice}}));
@@ -744,6 +831,7 @@ TEST(Validation, IdOfARestingOrderCannotBeReused) {
     std::vector<Event> events;
 
     book.add(limit(9, Side::Buy, 4990, 10), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                       Rejected{.id = 9, .reason = RejectReason::DuplicateId}}));
@@ -755,9 +843,12 @@ TEST(Validation, IdOfAFilledOrderCannotBeReused) {
     OrderBook book;
     std::vector<Event> setup, events;
     book.add(limit(1, Side::Buy, 4999, 100), setup);
+    book.check_invariants();
     book.add(limit(2, Side::Sell, 4999, 100), setup);
+    book.check_invariants();
 
     book.add(limit(1, Side::Buy, 4990, 10), events);
+    book.check_invariants();
 
     EXPECT_EQ(events, (std::vector<Event>{
                           Rejected{.id = 1, .reason = RejectReason::DuplicateId}}));
