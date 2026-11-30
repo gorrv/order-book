@@ -25,7 +25,11 @@ target_include_directories(order_book PUBLIC include)
 target_compile_options(order_book PRIVATE ${STRICT})
 
 enable_testing()
-add_executable(ob_tests tests/order_book_test.cpp tests/replay_test.cpp)
+add_executable(ob_tests
+  tests/order_book_test.cpp
+  tests/replay_test.cpp
+  tests/reference_book.cpp
+  tests/differential_test.cpp)
 target_link_libraries(ob_tests PRIVATE order_book GTest::gtest_main)
 target_compile_options(ob_tests PRIVATE ${STRICT})
 target_compile_definitions(ob_tests PRIVATE

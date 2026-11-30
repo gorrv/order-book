@@ -1,0 +1,51 @@
+# Practice session. Run it from the order-book folder with:
+#
+#   ./build/debug/ob_replay sessions/practice.txt
+#
+# Lines starting with # are notes and are skipped. Blank lines are skipped too.
+#
+# The four commands:
+#   A,<id>,<B or S>,<L or M>,<price>,<qty>,<GTC, IOC, FOK or DAY>   add an order
+#   C,<id>                                                        cancel an order
+#   M,<id>,<new price>,<new qty>                                  modify an order
+#   E                                                             end of session
+#
+# B is buy, S is sell. L is limit, M is market (write 0 for a market order's price).
+# Prices are in ticks: 50.02 is written 5002. Every new order needs an id not used before.
+
+# ---- Example: two buyers, then a seller ----
+
+# Buyer 1 wants 100 at 49.99. Nobody is selling, so the order rests.
+A,1,B,L,4999,100,GTC
+
+# Buyer 2 wants 50 at the same price. It queues behind order 1.
+A,2,B,L,4999,50,GTC
+
+# A seller offers 120 at 49.99. It takes all 100 from order 1, then 20 from order 2.
+A,3,S,L,4999,120,GTC
+
+# ---- Your turn ----
+# Write each command on the empty line under its note. Before you run the file, say out
+# loud what you expect to see. Then run it and compare.
+
+# 1. Cancel what is left of order 2. You should see: Cancelled,2,30
+C,2
+
+# 2. Add two sellers at different prices: 60 at 50.02 and 40 at 50.03.
+A,4,S,L,5002,60,GTC
+A,5,S,L,5003,40,GTC
+
+# 3. Add a buy LIMIT order that takes all of the cheaper seller and none of the other.
+A,6,B,L,5003,80,GTC
+
+# 4. Add a MARKET buy for more than is left. You should see a Fill, then a Cancelled
+#    for the part that could not be filled.
+A,7,B,M,0,120,GTC
+
+# 5. Add a DAY order that rests, then end the session. You should see: Expired
+A,8,B,L,5004,50,DAY
+E
+
+# 6. Try something that should be rejected, such as reusing an id or a quantity of 0.
+A,1,B,L,5005,0,GTC
+
