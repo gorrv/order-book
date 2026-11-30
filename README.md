@@ -4,6 +4,53 @@ A matching engine for one instrument, written in C++20. It takes orders in,
 matches buyers with sellers by price-time priority, and reports what happened
 as a list of events.
 
+I built it to understand how an exchange's order book works from the inside,
+and to have something small enough that I can explain every part of it.
+
+## What it does
+
+- Limit and market orders
+- Cancel and modify
+- Time in force: GTC, IOC, FOK and DAY
+- Events out: `Accepted`, `Rejected`, `Fill`, `Cancelled`, `Expired`
+- Validation: bad input gets a `Rejected` event; the book never throws
+
+Out of scope for now: networking, more than one thread, more than one
+instrument, stop, iceberg and post-only orders, auctions, and self-trade
+prevention.
+
+## Example
+
+The `ob_replay` tool reads one message per line and prints one line per event.
+This session has two buyers at 49.99, then a seller of 120 at the same price:
+
+```
+A,1,B,L,4999,100,GTC
+A,2,B,L,4999,50,GTC
+A,3,S,L,4999,120,GTC
+```
+
+```
+1,Accepted,1
+2,Accepted,2
+3,Accepted,3
+4,Fill,1,3,4999,100
+5,Fill,2,3,4999,20
+```
+
+Order 1 arrived first, so it is filled first and completely. Order 2 gives up
+only 20 and keeps 30 waiting in the book. A `Fill` line reads: maker, taker,
+price, quantity.
+
+The message format:
+
+| Line | Meaning |
+|---|---|
+| `A,<id>,<B\|S>,<L\|M>,<price>,<qty>,<GTC\|IOC\|FOK\|DAY>` | Add an order |
+| `C,<id>` | Cancel |
+| `M,<id>,<price>,<qty>` | Modify |
+| `E` | End of session |
+
 ## Build and test
 
 Needs a C++20 compiler, CMake 3.25+ and Ninja. GoogleTest and Google Benchmark
@@ -13,26 +60,145 @@ are downloaded by CMake.
 # while writing code
 cmake --preset debug && cmake --build --preset debug && ctest --preset debug
 
-# before every commit: same tests with memory and undefined-behaviour checks
+# the same tests with memory and undefined-behaviour checks
 cmake --preset asan && cmake --build --preset asan && ctest --preset asan
 
-# benchmarks
+# replay a session file
+./build/debug/ob_replay tests/data/sample_session.txt
+
+# the million-message comparison (switched off in normal runs)
 cmake --preset release && cmake --build --preset release
-./build/release/ob_bench
+./build/release/ob_tests --gtest_also_run_disabled_tests --gtest_filter='*OneMillion*'
 ```
+
+## How it works
+
+Prices are whole numbers of ticks, so 50.02 is stored as 5002. Floats are never
+used: two prices that should be equal could differ in the last bit and split
+one price level into two.
+
+The book holds three things:
+
+- **Bids:** a `std::map` from price to level, sorted highest first.
+- **Asks:** a `std::map` from price to level, sorted lowest first.
+- **An index:** a `std::unordered_map` from order id to the order's position
+  in its queue.
+
+A level is all the orders resting at one price on one side. It holds a
+`std::list` of orders, oldest at the front, and a running total of their
+quantity. Because of the sorting, the first level on each side is always the
+best price.
+
+When an order arrives, `add` validates it, then:
+
+1. If it is fill-or-kill, checks there is enough to fill all of it.
+2. Emits `Accepted`.
+3. Matches: while the order still has quantity and the best price on the other
+   side is acceptable, it trades with the oldest order at that price. The trade
+   happens at the resting order's price. Filled orders and emptied levels are
+   removed as it goes.
+4. If quantity is left over, a GTC or DAY limit order rests in the book. A
+   market or IOC order has its leftover cancelled.
+
+The book never prints anything. Every operation appends its events to a vector
+the caller passes in, which is what makes it testable and replayable.
 
 ## Design decisions
 
-TODO
+| Question | Decision |
+|---|---|
+| What price does a trade happen at? | The resting order's. It was there first, and the incoming order accepted that price by crossing it. |
+| Can an order trade with another from the same trader? | Yes. The book has no concept of traders. |
+| Can an order id be reused? | No. An id is used up the first time `add` sees it, even if that order was rejected. |
+| Market order when the other side is empty? | Rejected, with no `Accepted` event. |
+| Market order that only partly fills? | The leftover is cancelled. A market order never rests. |
+| FOK that cannot fill completely? | Rejected before any matching, so it leaves no fills behind. |
+| What does the quantity in a modify mean? | The order's new remaining quantity. |
+| Modify to the same price and a smaller quantity? | Changed in place. The order keeps its place in the queue. Emits `Accepted`. |
+| Any other modify? | Cancel, then add again under the same id. The order goes to the back of the queue and trades at once if the new price crosses. Emits `Cancelled`, `Accepted`, then any fills. |
+| Modify to quantity zero? | A cancel. |
+| Modify to an invalid price? | Rejected before anything is cancelled, so the order is left as it was. |
+| In what order do DAY orders expire? | Bids from the highest price down, then asks from the lowest price up, oldest first at each price. Fixed so that replay output is deterministic. |
+| Can a price be off-tick? | No, by construction. Prices are whole ticks, so there is no such check. |
+| How are tests written? | Against events and `depth()` only, never the book's internals, so the data structures can be swapped without touching a test. |
 
 ## Cost of each operation
 
-TODO
+L is the number of price levels on one side. These follow from the data
+structures; none of them has been measured yet.
 
-## Results
+| Operation | Cost | Where it comes from |
+|---|---|---|
+| Add that rests | O(log L) | Finding or creating the level in the map. Joining the queue and recording the order in the index are O(1). |
+| Each fill | O(1) average | The maker is the front of the first level's queue. |
+| Emptying a level | O(1) amortised | Erasing the first element of the map. |
+| Cancel | O(log L) | The index finds the order in O(1) on average, but the level is then looked up by price in the map. |
+| Modify in place | O(log L) | The same level lookup. |
+| Any other modify | A cancel plus an add | |
+| Best bid or ask | O(1) | The first level on each side. |
+| FOK check | O(levels it would trade through) | Sums level totals and stops once there is enough. |
+| `depth(n)` | O(n) | |
+| End of session | O(orders in the book) | Visits every resting order. |
 
-TODO
+## How I know it is correct
+
+- **Scenario tests.** Each one builds a book, sends one message, and compares
+  the events and the depth with what I worked out by hand. Most start from the
+  same ten-order sample book.
+- **Invariants.** `check_invariants()` walks the whole book and stops the
+  program if anything is inconsistent: a crossed book, an empty level, a level
+  total that does not match its orders, an order on the wrong side or price,
+  a resting IOC or FOK order, or an index that disagrees with the queues. The
+  tests call it after every message.
+- **Deterministic replay.** A recorded session is replayed and compared, byte
+  for byte, with a saved output file that was checked by hand.
+- **Differential testing.** A second book in `tests/reference_book.cpp` keeps
+  every order in one list and searches it from the start for everything. It is
+  slow and short enough to check by reading. A seeded generator sends both
+  books the same random stream of adds, cancels and modifies, with prices kept
+  near the best prices so that orders really trade, and the two must emit
+  identical events after every message. They agree on one million messages.
+- **Sanitizers.** CI runs every test under AddressSanitizer and
+  UndefinedBehaviorSanitizer on Ubuntu, and again in a release build.
 
 ## Known limits
 
-TODO
+- One instrument, one thread, no networking.
+- Not benchmarked yet. The containers are the simple node-based ones
+  (`std::map`, `std::list`, `std::unordered_map`), chosen to get the behaviour
+  right first.
+- Cancel pays an O(log L) map lookup to find the order's level. Keeping the
+  level's position in the index would make it O(1).
+- A modify to the same price and the same quantity is treated like any other
+  modify, so it sends the order to the back of the queue.
+- The set of used order ids only grows.
+- `check_invariants()` cannot see three of the properties I would like it to:
+  arrival order within a level, that filled plus remaining plus cancelled
+  equals the original quantity, and that every order ends in exactly one final
+  state. Checking those needs extra bookkeeping the book does not keep.
+- The differential test compares events, not the two books' full contents
+  after each message.
+
+## Performance
+
+Not measured yet. The plan is to record a baseline first (throughput, and
+latency at p50, p99 and p99.9, with the hardware and compiler stated), then
+change one thing at a time and keep every row, including the changes that did
+not help.
+
+## Layout
+
+```
+include/lob/order_book.hpp    types and the OrderBook class
+src/order_book.cpp            the matching engine
+include/lob/replay.hpp        text commands in, text events out
+src/replay.cpp
+tools/replay_main.cpp         the ob_replay program
+tests/order_book_test.cpp     scenario tests
+tests/replay_test.cpp         replay and golden-file tests
+tests/reference_book.*        the slow reference book
+tests/differential_test.cpp   random comparison against the reference book
+tests/data/                   recorded session and its expected output
+sessions/practice.txt         a session file for trying things by hand
+bench/order_book_bench.cpp    benchmarks (empty so far)
+```
