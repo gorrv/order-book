@@ -30,12 +30,11 @@ void OrderBook::add(const NewOrder& order, std::vector<Event>& events) {
     // Validation. Bad input gets a Rejected event and nothing else happens. The book
     // never crashes or throws on bad input.
 
-    if (seen_.contains(order.id)) {
+    // The index refuses an id it has seen before, which is the duplicate check.
+    if (!index_.add(order.id)) {
         events.push_back(Rejected{order.id, RejectReason::DuplicateId});
         return;
     }
-
-    seen_.insert(order.id);
 
     if (order.qty <= 0) {
         events.push_back(Rejected{order.id, RejectReason::QuantityNotPositive});
@@ -117,7 +116,7 @@ void OrderBook::end_of_session(std::vector<Event>& events) {
             if (pool_[slot].tif == Tif::DAY) {
                 events.push_back(Expired{pool_[slot].id});
                 level.total -= pool_[slot].remaining;
-                index_.erase(pool_[slot].id);
+                index_.release(pool_[slot].id);
                 leave(level, slot);
                 give_back(slot);
             }
@@ -140,7 +139,7 @@ void OrderBook::end_of_session(std::vector<Event>& events) {
             if (pool_[slot].tif == Tif::DAY) {
                 events.push_back(Expired{pool_[slot].id});
                 level.total -= pool_[slot].remaining;
-                index_.erase(pool_[slot].id);
+                index_.release(pool_[slot].id);
                 leave(level, slot);
                 give_back(slot);
             }
@@ -174,7 +173,7 @@ Qty OrderBook::match(const NewOrder& taker, std::vector<Event>& events) {
             level.total -= traded;
 
             if (maker.remaining == 0) {
-                index_.erase(maker.id);
+                index_.release(maker.id);
                 leave(level, slot);
                 give_back(slot);
                 if (level.head == kNoOrder) bids_.erase(bids_.begin());
@@ -195,7 +194,7 @@ Qty OrderBook::match(const NewOrder& taker, std::vector<Event>& events) {
             level.total -= traded;
 
             if (maker.remaining == 0) {
-                index_.erase(maker.id);
+                index_.release(maker.id);
                 leave(level, slot);
                 give_back(slot);
                 if (level.head == kNoOrder) asks_.erase(asks_.begin());
@@ -209,14 +208,14 @@ Qty OrderBook::match(const NewOrder& taker, std::vector<Event>& events) {
 
 void OrderBook::cancel(OrderId id, std::vector<Event>& events) {
 
-    const auto found = index_.find(id);
+    // One lookup both finds the order and marks its id as no longer resting.
+    const std::uint32_t slot = index_.release(id);
 
-    if (found == index_.end()) {
+    if (slot == kNoOrder) {
         events.push_back(Rejected{id, RejectReason::UnknownId});
         return;
     }
 
-    const std::uint32_t slot = found->second;
     const Price price = pool_[slot].price;
     const Qty remaining = pool_[slot].remaining;
 
@@ -235,13 +234,12 @@ void OrderBook::cancel(OrderId id, std::vector<Event>& events) {
     }
 
     give_back(slot);
-    index_.erase(found);
     events.push_back(Cancelled{id, remaining});
 }
 
 void OrderBook::modify(OrderId id, Price price, Qty qty, std::vector<Event>& events) {
-    const auto found = index_.find(id);
-    if (found == index_.end()) {
+    const std::uint32_t slot = index_.slot_of(id);
+    if (slot == kNoOrder) {
         events.push_back(Rejected{id, RejectReason::UnknownId});
         return;
     }
@@ -260,7 +258,7 @@ void OrderBook::modify(OrderId id, Price price, Qty qty, std::vector<Event>& eve
         return;
     }
 
-    Order& resting = pool_[found->second];
+    Order& resting = pool_[slot];
 
     if (price == resting.price && qty < resting.remaining) {
         const Qty reduction = resting.remaining - qty;
@@ -325,7 +323,7 @@ void OrderBook::rest(const NewOrder& order, Qty remaining) {
     level.price = order.price;
     join_back(level, slot);
     level.total += remaining;
-    index_[order.id] = slot;
+    index_.set_slot(order.id, slot);
 }
 
 // ---- The order pool ----
@@ -404,9 +402,7 @@ void OrderBook::check_invariants() const {
             require(order.tif != Tif::IOC && order.tif != Tif::FOK, "IOC and FOK never rest");
 
             // The index entry for this id must point at exactly this order.
-            const auto found = index_.find(order.id);
-            require(found != index_.end() && found->second == slot,
-                    "every resting order is in the index");
+            require(index_.slot_of(order.id) == slot, "every resting order is in the index");
 
             sum += order.remaining;
             ++resting;
@@ -432,9 +428,7 @@ void OrderBook::check_invariants() const {
             require(order.price == price, "an order sits at its own price");
             require(order.tif != Tif::IOC && order.tif != Tif::FOK, "IOC and FOK never rest");
 
-            const auto found = index_.find(order.id);
-            require(found != index_.end() && found->second == slot,
-                    "every resting order is in the index");
+            require(index_.slot_of(order.id) == slot, "every resting order is in the index");
 
             sum += order.remaining;
             ++resting;
@@ -445,7 +439,7 @@ void OrderBook::check_invariants() const {
     }
 
     // The other direction: the index holds nothing except the orders found above.
-    require(index_.size() == resting, "every index entry points at a resting order");
+    require(index_.resting() == resting, "every index entry points at a resting order");
 
     // Every slot in the pool is either a resting order or on the free chain.
     std::size_t free_slots = 0;

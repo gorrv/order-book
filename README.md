@@ -86,7 +86,10 @@ The book holds three things:
 - **Asks:** a `std::map` from price to level, sorted lowest first.
 - **An order pool:** one array holding every resting order. An order is
   referred to by its position in the array, its slot.
-- **An index:** a `std::unordered_map` from order id to the order's slot.
+- **An index:** a hash table, written for this book, from order id to the
+  order's slot. It keeps its entries in one array and never removes one: a
+  finished order's id stays, marked as not resting, which is also what stops
+  an id being used twice.
 
 A level is all the orders resting at one price on one side. It holds the slots
 of its oldest and newest orders and a running total of their quantity. Each
@@ -170,14 +173,18 @@ structures. Measured times are under Performance.
 ## Known limits
 
 - One instrument, one thread, no networking.
-- Only partly optimised. Price levels are still a `std::map`, and the index
-  and the set of used ids are still node-based hash tables, so a new order
-  still costs two memory allocations: one in each of those tables.
+- Only partly optimised. Price levels are still a `std::map`: creating or
+  removing a level allocates or frees a tree node, and finding one follows
+  pointers.
+- The index remembers every id ever used, at 16 bytes each in an array kept
+  at most half full. In the million-message replay it grows to 32 MB, and
+  looking ids up in a table that no longer fits in the processor's cache is
+  now one of the main costs. It also doubles in size as it fills, and each
+  doubling is a pause.
 - Cancel pays an O(log L) map lookup to find the order's level. Keeping the
   level's position in the index would make it O(1).
 - A modify to the same price and the same quantity is treated like any other
   modify, so it sends the order to the back of the queue.
-- The set of used order ids only grows.
 - `check_invariants()` cannot see three of the properties I would like it to:
   arrival order within a level, that filled plus remaining plus cancelled
   equals the original quantity, and that every order ends in exactly one final
@@ -189,25 +196,28 @@ structures. Measured times are under Performance.
 
 Median of five runs, before and after each change.
 
-| Benchmark | Baseline | Order pool |
-|---|---|---|
-| Add that rests, 10 price levels per side | 71 ns | 62 ns |
-| Add that rests, 1,000 price levels per side | 107 ns | 97 ns |
-| Cancel, 10 price levels per side | 63 ns | 52 ns |
-| Cancel, 1,000 price levels per side | 114 ns | 80 ns |
-| Add that fills one resting order | 62 ns | 46 ns |
-| Market order sweeping five levels (ten fills) | 437 ns | about 340 ns |
-| Replay of one million mixed messages | 86.5 ms | 75.2 ms |
-| The same, in messages a second | 11.7 million | 13.3 million |
-| Latency per message, p99 | 209 ns | 167 ns |
-| Latency per message, p99.9 | 375 ns | 291 ns |
+| Benchmark | Baseline | Order pool | Order index |
+|---|---|---|---|
+| Add that rests, 10 price levels per side | 71 ns | 62 ns | 32 ns |
+| Add that rests, 1,000 price levels per side | 107 ns | 97 ns | 65 ns |
+| Cancel, 10 price levels per side | 63 ns | 52 ns | 25 ns |
+| Cancel, 1,000 price levels per side | 114 ns | 80 ns | 59 ns |
+| Add that fills one resting order | 62 ns | 46 ns | 21 ns |
+| Market order sweeping five levels (ten fills) | 437 ns | about 340 ns | about 175 ns |
+| Replay of one million mixed messages | 86.5 ms | 75.2 ms | 71.4 ms |
+| The same, in messages a second | 11.7 million | 13.3 million | 14.0 million |
 
 What each change was:
 
 | Change | Why it should help | What happened |
 |---|---|---|
-| Baseline | `std::map` of levels, a `std::list` of orders per level, `std::unordered_map` index. | A profile of the replay showed roughly 40% of the time going to allocating and freeing memory: three allocations for every order that rests. |
+| Baseline | `std::map` of levels, a `std::list` of orders per level, a `std::unordered_map` index and a `std::unordered_set` of used ids. | A profile of the replay showed roughly 40% of the time going to allocating and freeing memory: three allocations for every order that rests. |
 | Order pool | Orders live in one array and are linked by slot number, so resting an order no longer asks the system for memory, and slots are reused. | Replay about 13% faster. Fills and sweeps gain most, 20 to 25%, because a filled order's memory is no longer freed one at a time. |
+| Order index | One hash table with its entries in a single array replaces the two node-based ones. No allocation per order, and one lookup where there were two. | The small benchmarks roughly halve. The replay gains only about 5% more. Allocation falls to about 14% of its time, but the replay uses 580,000 ids, the table grows to 32 MB, and time now goes to reaching into a table that large and to regrowing it. On a 100,000-message replay, where the table stays small, a message costs 58 ns against 78 ns here. |
+
+Tail latency did not change measurably. Across all three versions p99 is about
+210 ns and p99.9 falls anywhere between 290 and 460 ns from one run to the
+next, which is as much as the clock on this machine can tell apart.
 
 How these were measured, and how far to trust them:
 
@@ -216,12 +226,13 @@ How these were measured, and how far to trust them:
   Repeating a whole run moves the figures by 5 to 10%, so small differences
   mean nothing. The numbers are good for comparing one version of the code
   with another on the same machine, and no more than that.
+- The four small benchmarks each use a book of 10,000 orders, which fits
+  comfortably in the processor's cache. The replay is the more honest figure.
 - The replay stream is generated from a seed: roughly 58% adds, 29% cancels
   and 13% modifies, with prices kept near the best prices so that about a
   fifth of adds trade.
-- The clock on this machine ticks about every 42 ns, so the latency figures
-  are multiples of that. The median is 83 ns in both columns, which is two
-  ticks, and says little.
+- The clock on this machine ticks about every 42 ns, so latency figures are
+  multiples of that.
 
 After every change the scenario tests, the golden-file replay and the
 million-message comparison against the reference book are run again. A change
@@ -232,10 +243,12 @@ that alters any event does not go in.
 ```
 include/lob/order_book.hpp    types and the OrderBook class
 src/order_book.cpp            the matching engine
+include/lob/order_index.hpp   the hash table from order id to resting order
 include/lob/replay.hpp        text commands in, text events out
 src/replay.cpp
 tools/replay_main.cpp         the ob_replay program
 tests/order_book_test.cpp     scenario tests
+tests/order_index_test.cpp    tests for the hash table
 tests/replay_test.cpp         replay and golden-file tests
 tests/reference_book.*        the slow reference book
 tests/differential_test.cpp   random comparison against the reference book

@@ -5,10 +5,10 @@
 #include <functional>
 #include <map>
 #include <optional>
-#include <unordered_map>
-#include <unordered_set>
 #include <variant>
 #include <vector>
+
+#include "lob/order_index.hpp"
 
 namespace lob {
 
@@ -79,7 +79,7 @@ struct Depth {
 
 // Resting orders are kept in one array (the pool) and referred to by their position in
 // it, called a slot. kNoOrder is the slot number that means "no order here".
-inline constexpr std::uint32_t kNoOrder = 0xFFFFFFFF;
+inline constexpr std::uint32_t kNoOrder = OrderIndex::kNone;
 
 // A resting order. `prev` and `next` are the slots of the orders ahead of it and behind
 // it in its price level's queue, which makes the queue a doubly linked list without any
@@ -156,11 +156,9 @@ private:
     // The first free slot. Free slots are chained through their `next` field.
     std::uint32_t free_ = kNoOrder;
 
-    // Where each resting order is in the pool.
-    std::unordered_map<OrderId, std::uint32_t> index_;
-
-    // Every order id that add() has ever been given, so none can be used twice.
-    std::unordered_set<OrderId> seen_;
+    // Every order id that add() has ever been given, so none can be used twice, and
+    // the slot of each one that is resting.
+    OrderIndex index_;
 };
 
 }  // namespace lob
