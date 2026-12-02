@@ -3,7 +3,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <list>
 #include <map>
 #include <optional>
 #include <unordered_map>
@@ -78,19 +77,30 @@ struct Depth {
     std::vector<LevelView> bids, asks;
 };
 
-// A resting order, and all the resting orders at one price on one side.
+// Resting orders are kept in one array (the pool) and referred to by their position in
+// it, called a slot. kNoOrder is the slot number that means "no order here".
+inline constexpr std::uint32_t kNoOrder = 0xFFFFFFFF;
+
+// A resting order. `prev` and `next` are the slots of the orders ahead of it and behind
+// it in its price level's queue, which makes the queue a doubly linked list without any
+// memory being requested per order.
 struct Order {
     OrderId id;
-    Side side;
     Price price;
     Qty remaining;
     Qty original;
+    std::uint32_t prev;  // the order ahead of this one, or kNoOrder if it is first
+    std::uint32_t next;  // the order behind this one, or kNoOrder if it is last
+    Side side;
     Tif tif;
 };
+
+// All the resting orders at one price on one side.
 struct Level {
     Price price = 0;
-    std::list<Order> queue;  // Remember: front is the oldest order, so it trades first.
     Qty total = 0;
+    std::uint32_t head = kNoOrder;  // the oldest order, which trades first
+    std::uint32_t tail = kNoOrder;  // the newest order
 };
 
 class OrderBook {
@@ -127,11 +137,27 @@ private:
     // Puts what is left of an order in the book.
     void rest(const NewOrder& order, Qty remaining);
 
+    // The pool: a free slot to put an order in, and handing a slot back when its order
+    // is finished.
+    std::uint32_t take_slot();
+    void give_back(std::uint32_t slot);
+
+    // A level's queue: join at the back, or leave from anywhere.
+    void join_back(Level& level, std::uint32_t slot);
+    void leave(Level& level, std::uint32_t slot);
+
     std::map<Price, Level, std::greater<Price>> bids_;
 
     std::map<Price, Level> asks_;
 
-    std::unordered_map<OrderId, std::list<Order>::iterator> index_;
+    // Every resting order, plus slots that are free to be reused.
+    std::vector<Order> pool_;
+
+    // The first free slot. Free slots are chained through their `next` field.
+    std::uint32_t free_ = kNoOrder;
+
+    // Where each resting order is in the pool.
+    std::unordered_map<OrderId, std::uint32_t> index_;
 
     // Every order id that add() has ever been given, so none can be used twice.
     std::unordered_set<OrderId> seen_;

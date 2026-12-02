@@ -84,13 +84,16 @@ The book holds three things:
 
 - **Bids:** a `std::map` from price to level, sorted highest first.
 - **Asks:** a `std::map` from price to level, sorted lowest first.
-- **An index:** a `std::unordered_map` from order id to the order's position
-  in its queue.
+- **An order pool:** one array holding every resting order. An order is
+  referred to by its position in the array, its slot.
+- **An index:** a `std::unordered_map` from order id to the order's slot.
 
-A level is all the orders resting at one price on one side. It holds a
-`std::list` of orders, oldest at the front, and a running total of their
-quantity. Because of the sorting, the first level on each side is always the
-best price.
+A level is all the orders resting at one price on one side. It holds the slots
+of its oldest and newest orders and a running total of their quantity. Each
+order holds the slots of the orders ahead of it and behind it, which makes the
+queue a doubly linked list without requesting memory per order. When an order
+is finished, its slot goes on a free chain and is reused by the next order.
+Because of the sorting, the first level on each side is always the best price.
 
 When an order arrives, `add` validates it, then:
 
@@ -167,11 +170,9 @@ structures. Measured times are under Performance.
 ## Known limits
 
 - One instrument, one thread, no networking.
-- Not optimised yet. The containers are the simple node-based ones
-  (`std::map`, `std::list`, `std::unordered_map`), chosen to get the behaviour
-  right first. Every resting order costs three separate memory allocations,
-  and a profile of the replay shows roughly 40% of the time going to
-  allocating and freeing memory.
+- Only partly optimised. Price levels are still a `std::map`, and the index
+  and the set of used ids are still node-based hash tables, so a new order
+  still costs two memory allocations: one in each of those tables.
 - Cancel pays an O(log L) map lookup to find the order's level. Keeping the
   level's position in the index would make it O(1).
 - A modify to the same price and the same quantity is treated like any other
@@ -186,36 +187,45 @@ structures. Measured times are under Performance.
 
 ## Performance
 
-Baseline, before any optimisation. Median of five runs.
+Median of five runs, before and after each change.
 
-| Benchmark | Time |
-|---|---|
-| Add that rests, 10 price levels per side | 71 ns |
-| Add that rests, 1,000 price levels per side | 107 ns |
-| Cancel, 10 price levels per side | 63 ns |
-| Cancel, 1,000 price levels per side | 114 ns |
-| Add that fills one resting order | 62 ns |
-| Market order sweeping five levels (ten fills) | 437 ns |
-| Replay of one million mixed messages | 86.5 ms, 11.7 million messages a second |
+| Benchmark | Baseline | Order pool |
+|---|---|---|
+| Add that rests, 10 price levels per side | 71 ns | 62 ns |
+| Add that rests, 1,000 price levels per side | 107 ns | 97 ns |
+| Cancel, 10 price levels per side | 63 ns | 52 ns |
+| Cancel, 1,000 price levels per side | 114 ns | 80 ns |
+| Add that fills one resting order | 62 ns | 46 ns |
+| Market order sweeping five levels (ten fills) | 437 ns | about 340 ns |
+| Replay of one million mixed messages | 86.5 ms | 75.2 ms |
+| The same, in messages a second | 11.7 million | 13.3 million |
+| Latency per message, p99 | 209 ns | 167 ns |
+| Latency per message, p99.9 | 375 ns | 291 ns |
 
-Latency per message over the same replay: p50 83 ns, p99 209 ns, p99.9 375 ns,
-worst about 1 ms.
+What each change was:
+
+| Change | Why it should help | What happened |
+|---|---|---|
+| Baseline | `std::map` of levels, a `std::list` of orders per level, `std::unordered_map` index. | A profile of the replay showed roughly 40% of the time going to allocating and freeing memory: three allocations for every order that rests. |
+| Order pool | Orders live in one array and are linked by slot number, so resting an order no longer asks the system for memory, and slots are reused. | Replay about 13% faster. Fills and sweeps gain most, 20 to 25%, because a filled order's memory is no longer freed one at a time. |
 
 How these were measured, and how far to trust them:
 
 - Apple M2, 16 GB, macOS 26.5, Apple clang 17, CMake `Release` build (`-O3`).
 - A laptop on battery with other programs open, not an idle pinned machine.
-  The numbers are good for comparing one version of the code with another on
-  the same machine, and no more than that.
+  Repeating a whole run moves the figures by 5 to 10%, so small differences
+  mean nothing. The numbers are good for comparing one version of the code
+  with another on the same machine, and no more than that.
 - The replay stream is generated from a seed: roughly 58% adds, 29% cancels
   and 13% modifies, with prices kept near the best prices so that about a
   fifth of adds trade.
 - The clock on this machine ticks about every 42 ns, so the latency figures
-  are multiples of that and the median in particular is coarse.
+  are multiples of that. The median is 83 ns in both columns, which is two
+  ticks, and says little.
 
-The plan from here is to change one thing at a time, rerun the differential
-test and the benchmarks, and add a row for each change, including the ones
-that do not help.
+After every change the scenario tests, the golden-file replay and the
+million-message comparison against the reference book are run again. A change
+that alters any event does not go in.
 
 ## Layout
 
