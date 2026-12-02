@@ -69,6 +69,9 @@ cmake --preset asan && cmake --build --preset asan && ctest --preset asan
 # the million-message comparison (switched off in normal runs)
 cmake --preset release && cmake --build --preset release
 ./build/release/ob_tests --gtest_also_run_disabled_tests --gtest_filter='*OneMillion*'
+
+# benchmarks
+./build/release/ob_bench --benchmark_repetitions=5 --benchmark_report_aggregates_only=true
 ```
 
 ## How it works
@@ -125,7 +128,7 @@ the caller passes in, which is what makes it testable and replayable.
 ## Cost of each operation
 
 L is the number of price levels on one side. These follow from the data
-structures; none of them has been measured yet.
+structures. Measured times are under Performance.
 
 | Operation | Cost | Where it comes from |
 |---|---|---|
@@ -164,9 +167,11 @@ structures; none of them has been measured yet.
 ## Known limits
 
 - One instrument, one thread, no networking.
-- Not benchmarked yet. The containers are the simple node-based ones
+- Not optimised yet. The containers are the simple node-based ones
   (`std::map`, `std::list`, `std::unordered_map`), chosen to get the behaviour
-  right first.
+  right first. Every resting order costs three separate memory allocations,
+  and a profile of the replay shows roughly 40% of the time going to
+  allocating and freeing memory.
 - Cancel pays an O(log L) map lookup to find the order's level. Keeping the
   level's position in the index would make it O(1).
 - A modify to the same price and the same quantity is treated like any other
@@ -181,10 +186,36 @@ structures; none of them has been measured yet.
 
 ## Performance
 
-Not measured yet. The plan is to record a baseline first (throughput, and
-latency at p50, p99 and p99.9, with the hardware and compiler stated), then
-change one thing at a time and keep every row, including the changes that did
-not help.
+Baseline, before any optimisation. Median of five runs.
+
+| Benchmark | Time |
+|---|---|
+| Add that rests, 10 price levels per side | 71 ns |
+| Add that rests, 1,000 price levels per side | 107 ns |
+| Cancel, 10 price levels per side | 63 ns |
+| Cancel, 1,000 price levels per side | 114 ns |
+| Add that fills one resting order | 62 ns |
+| Market order sweeping five levels (ten fills) | 437 ns |
+| Replay of one million mixed messages | 86.5 ms, 11.7 million messages a second |
+
+Latency per message over the same replay: p50 83 ns, p99 209 ns, p99.9 375 ns,
+worst about 1 ms.
+
+How these were measured, and how far to trust them:
+
+- Apple M2, 16 GB, macOS 26.5, Apple clang 17, CMake `Release` build (`-O3`).
+- A laptop on battery with other programs open, not an idle pinned machine.
+  The numbers are good for comparing one version of the code with another on
+  the same machine, and no more than that.
+- The replay stream is generated from a seed: roughly 58% adds, 29% cancels
+  and 13% modifies, with prices kept near the best prices so that about a
+  fifth of adds trade.
+- The clock on this machine ticks about every 42 ns, so the latency figures
+  are multiples of that and the median in particular is coarse.
+
+The plan from here is to change one thing at a time, rerun the differential
+test and the benchmarks, and add a row for each change, including the ones
+that do not help.
 
 ## Layout
 
@@ -198,7 +229,8 @@ tests/order_book_test.cpp     scenario tests
 tests/replay_test.cpp         replay and golden-file tests
 tests/reference_book.*        the slow reference book
 tests/differential_test.cpp   random comparison against the reference book
+tests/message_stream.hpp      the seeded message generator, shared with the benchmarks
 tests/data/                   recorded session and its expected output
 sessions/practice.txt         a session file for trying things by hand
-bench/order_book_bench.cpp    benchmarks (empty so far)
+bench/order_book_bench.cpp    benchmarks
 ```

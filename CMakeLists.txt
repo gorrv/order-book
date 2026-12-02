@@ -39,6 +39,8 @@ gtest_discover_tests(ob_tests)
 
 add_executable(ob_bench bench/order_book_bench.cpp)
 target_link_libraries(ob_bench PRIVATE order_book benchmark::benchmark_main)
+target_include_directories(ob_bench PRIVATE tests)
+target_compile_options(ob_bench PRIVATE ${STRICT})
 
 add_executable(ob_replay tools/replay_main.cpp)
 target_link_libraries(ob_replay PRIVATE order_book)
