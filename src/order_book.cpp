@@ -26,6 +26,35 @@ void require(bool ok, const char* rule) {
 
 }  // namespace
 
+// ---- One side of the book ----
+
+std::vector<Level>::iterator BookSide::place_for(Price price) {
+    // A binary search: look at the middle, discard the half the price cannot be in, and
+    // repeat. The levels sit next to each other in memory, so this is quick.
+    return std::lower_bound(levels_.begin(), levels_.end(), price,
+                            [this](const Level& level, Price p) { return worse(level.price, p); });
+}
+
+Level* BookSide::find(Price price) {
+    const auto place = place_for(price);
+    if (place == levels_.end() || place->price != price) return nullptr;
+    return &*place;
+}
+
+Level& BookSide::find_or_create(Price price) {
+    auto place = place_for(price);
+    if (place == levels_.end() || place->price != price) {
+        place = levels_.insert(place, Level{.price = price});
+    }
+    return *place;
+}
+
+void BookSide::erase(Level& level) {
+    levels_.erase(levels_.begin() + (&level - levels_.data()));
+}
+
+// ---- The order book ----
+
 void OrderBook::reserve(std::size_t orders) {
     pool_.reserve(orders);
     index_.reserve(orders);
@@ -58,11 +87,7 @@ void OrderBook::place(const NewOrder& order, std::vector<Event>& events) {
     if (order.type == OrderType::Market) {
         // A market order needs someone to trade with. With nobody there it is refused
         // before anything else happens, so there is no Accepted event either.
-        if (order.side == Side::Sell && bids_.empty()) {
-            events.push_back(Rejected{order.id, RejectReason::MarketIntoEmptySide});
-            return;
-        }
-        if (order.side == Side::Buy && asks_.empty()) {
+        if (other_side(order.side).empty()) {
             events.push_back(Rejected{order.id, RejectReason::MarketIntoEmptySide});
             return;
         }
@@ -91,121 +116,73 @@ void OrderBook::place(const NewOrder& order, std::vector<Event>& events) {
 }
 
 Qty OrderBook::available(const NewOrder& taker) const {
+    const BookSide& makers = other_side(taker.side);
     Qty sum = 0;
 
-    if (taker.side == Side::Sell) {
-        // Walk the bids from the best price down, adding up each level's total, and stop
-        // at the first price the taker won't accept or once there is enough.
-        for (const auto& [price, level] : bids_) {
-            if (sum >= taker.qty || !crosses(taker, price)) break;
-            sum += level.total;
-        }
-    } else {
-        for (const auto& [price, level] : asks_) {
-            if (sum >= taker.qty || !crosses(taker, price)) break;
-            sum += level.total;
-        }
+    // Walk the other side from its best price, adding up each level's total, and stop at
+    // the first price the taker won't accept or once there is enough.
+    for (std::size_t n = 0; n < makers.size(); ++n) {
+        const Level& level = makers.at(n);
+        if (sum >= taker.qty || !crosses(taker, level.price)) break;
+        sum += level.total;
     }
 
     return sum;
 }
 
 void OrderBook::end_of_session(std::vector<Event>& events) {
+    // Bids first, then asks, each from its best price outwards.
+    for (BookSide* side : {&bids_, &asks_}) {
+        for (std::size_t n = 0; n < side->size();) {
+            Level& level = side->at(n);
 
-    for (auto level_it = bids_.begin(); level_it != bids_.end();) {
-        Level& level = level_it->second;
-
-        for (std::uint32_t slot = level.head; slot != kNoOrder;) {
-            // Read the next position first: handing a slot back reuses its `next` field.
-            const std::uint32_t next = pool_[slot].next;
-            if (pool_[slot].tif == Tif::DAY) {
-                events.push_back(Expired{pool_[slot].id});
-                level.total -= pool_[slot].remaining;
-                index_.release(pool_[slot].id);
-                leave(level, slot);
-                give_back(slot);
+            for (std::uint32_t slot = level.head; slot != kNoOrder;) {
+                // Read the next position first: handing a slot back reuses its `next` field.
+                const std::uint32_t next = pool_[slot].next;
+                if (pool_[slot].tif == Tif::DAY) {
+                    events.push_back(Expired{pool_[slot].id});
+                    level.total -= pool_[slot].remaining;
+                    index_.release(pool_[slot].id);
+                    leave(level, slot);
+                    give_back(slot);
+                }
+                slot = next;
             }
-            slot = next;
-        }
 
-        if (level.head == kNoOrder) {
-            level_it = bids_.erase(level_it);
-        } else {
-            ++level_it;
-        }
-    }
-
-
-    for (auto level_it = asks_.begin(); level_it != asks_.end();) {
-        Level& level = level_it->second;
-
-        for (std::uint32_t slot = level.head; slot != kNoOrder;) {
-            const std::uint32_t next = pool_[slot].next;
-            if (pool_[slot].tif == Tif::DAY) {
-                events.push_back(Expired{pool_[slot].id});
-                level.total -= pool_[slot].remaining;
-                index_.release(pool_[slot].id);
-                leave(level, slot);
-                give_back(slot);
+            // Removing a level slides the next one into position n, so n only moves on
+            // when this level stays.
+            if (level.head == kNoOrder) {
+                side->erase(level);
+            } else {
+                ++n;
             }
-            slot = next;
-        }
-
-        // Erasing a level hands back the next one, so the walk can carry on from there.
-        if (level.head == kNoOrder) {
-            level_it = asks_.erase(level_it);
-        } else {
-            ++level_it;
         }
     }
 }
 
 Qty OrderBook::match(const NewOrder& taker, std::vector<Event>& events) {
+    BookSide& makers = other_side(taker.side);
     Qty left = taker.qty;
 
-    if (taker.side == Side::Sell) {
-        while (left > 0 && !bids_.empty() && crosses(taker, bids_.begin()->first)) {
-            Level& level = bids_.begin()->second;
-            const std::uint32_t slot = level.head;  // the oldest order at the best price
-            Order& maker = pool_[slot];
+    while (left > 0 && !makers.empty() && crosses(taker, makers.best().price)) {
+        Level& level = makers.best();
+        const std::uint32_t slot = level.head;  // the oldest order at the best price
+        Order& maker = pool_[slot];
 
-            const Qty traded = std::min(left, maker.remaining);
-            events.push_back(Fill{.maker = maker.id, .taker = taker.id,
-                                  .price = maker.price, .qty = traded});
+        const Qty traded = std::min(left, maker.remaining);
+        events.push_back(Fill{.maker = maker.id, .taker = taker.id,
+                              .price = maker.price, .qty = traded});
 
-            left -= traded;
-            maker.remaining -= traded;
-            level.total -= traded;
+        left -= traded;
+        maker.remaining -= traded;
+        level.total -= traded;
 
-            if (maker.remaining == 0) {
-                index_.release(maker.id);
-                leave(level, slot);
-                give_back(slot);
-                if (level.head == kNoOrder) bids_.erase(bids_.begin());
-            }
+        if (maker.remaining == 0) {
+            index_.release(maker.id);
+            leave(level, slot);
+            give_back(slot);
+            if (level.head == kNoOrder) makers.erase(level);
         }
-    } else {
-        while (left > 0 && !asks_.empty() && crosses(taker, asks_.begin() -> first)) {
-            Level& level = asks_.begin()->second;
-            const std::uint32_t slot = level.head;
-            Order& maker = pool_[slot];
-
-            const Qty traded = std::min(left, maker.remaining);
-            events.push_back(Fill{.maker = maker.id, .taker = taker.id,
-                                  .price = maker.price, .qty = traded});
-
-            left -= traded;
-            maker.remaining -= traded;
-            level.total -= traded;
-
-            if (maker.remaining == 0) {
-                index_.release(maker.id);
-                leave(level, slot);
-                give_back(slot);
-                if (level.head == kNoOrder) asks_.erase(asks_.begin());
-            }
-        }
-
     }
 
     return left;
@@ -221,22 +198,13 @@ void OrderBook::cancel(OrderId id, std::vector<Event>& events) {
         return;
     }
 
-    const Price price = pool_[slot].price;
     const Qty remaining = pool_[slot].remaining;
 
-    if (pool_[slot].side == Side::Sell) {
-        const auto level_it = asks_.find(price);
-        Level& level = level_it->second;
-        level.total -= remaining;
-        leave(level, slot);
-        if (level.head == kNoOrder) asks_.erase(level_it);
-    } else {
-        const auto level_it = bids_.find(price);
-        Level& level = level_it->second;
-        level.total -= remaining;
-        leave(level, slot);
-        if (level.head == kNoOrder) bids_.erase(level_it);
-    }
+    BookSide& side = own_side(pool_[slot].side);
+    Level& level = *side.find(pool_[slot].price);
+    level.total -= remaining;
+    leave(level, slot);
+    if (level.head == kNoOrder) side.erase(level);
 
     give_back(slot);
     events.push_back(Cancelled{id, remaining});
@@ -268,11 +236,7 @@ void OrderBook::modify(OrderId id, Price price, Qty qty, std::vector<Event>& eve
     if (price == resting.price && qty < resting.remaining) {
         const Qty reduction = resting.remaining - qty;
         resting.remaining = qty;
-        if (resting.side == Side::Sell) {
-            asks_.find(price)->second.total -= reduction;
-        } else {
-            bids_.find(price)->second.total -= reduction;
-        }
+        own_side(resting.side).find(price)->total -= reduction;
         events.push_back(Accepted{id});
         return;
     }
@@ -286,28 +250,23 @@ void OrderBook::modify(OrderId id, Price price, Qty qty, std::vector<Event>& eve
 }
 
 std::optional<Price> OrderBook::best_bid() const {
-
     if (bids_.empty()) return std::nullopt;
-    return bids_.begin()->first;
+    return bids_.best().price;
 }
 
 std::optional<Price> OrderBook::best_ask() const {
     if (asks_.empty()) return std::nullopt;
-    return asks_.begin()->first;
+    return asks_.best().price;
 }
 
 Depth OrderBook::depth(std::size_t n) const {
     Depth out;
 
-    for (const auto& [price, level] : bids_) {
-        if (out.bids.size() == n) break;
-        out.bids.push_back({price, level.total});
+    for (std::size_t i = 0; i < n && i < bids_.size(); ++i) {
+        out.bids.push_back({bids_.at(i).price, bids_.at(i).total});
     }
-
-
-    for (const auto& [price, level] : asks_) {
-        if (out.asks.size() == n) break;
-        out.asks.push_back({price, level.total});
+    for (std::size_t i = 0; i < n && i < asks_.size(); ++i) {
+        out.asks.push_back({asks_.at(i).price, asks_.at(i).total});
     }
     return out;
 }
@@ -322,10 +281,7 @@ void OrderBook::rest(const NewOrder& order, Qty remaining) {
     resting.side = order.side;
     resting.tif = order.tif;
 
-    // Find the level at this price, or create it. Both maps hand back a Level, so one
-    // line serves both sides.
-    Level& level = order.side == Side::Buy ? bids_[order.price] : asks_[order.price];
-    level.price = order.price;
+    Level& level = own_side(order.side).find_or_create(order.price);
     join_back(level, slot);
     level.total += remaining;
     index_.set_slot(order.id, slot);
@@ -385,62 +341,43 @@ void OrderBook::leave(Level& level, std::uint32_t slot) {
 void OrderBook::check_invariants() const {
     // The book is not crossed. If it were, those two orders should already have traded.
     if (!bids_.empty() && !asks_.empty()) {
-        require(bids_.begin()->first < asks_.begin()->first, "best bid is below best ask");
+        require(bids_.best().price < asks_.best().price, "best bid is below best ask");
     }
 
     std::size_t resting = 0;  // how many orders are found by walking every queue
 
-    for (const auto& [price, level] : bids_) {
-        require(level.head != kNoOrder, "a level is never empty");
-        require(level.price == price, "a level knows its own price");
+    for (const BookSide* side : {&bids_, &asks_}) {
+        const Side expected = side == &bids_ ? Side::Buy : Side::Sell;
 
-        Qty sum = 0;
-        std::uint32_t ahead = kNoOrder;
-        for (std::uint32_t slot = level.head; slot != kNoOrder; slot = pool_[slot].next) {
-            const Order& order = pool_[slot];
-            require(resting < pool_.size(), "a queue does not loop back on itself");
-            require(order.prev == ahead, "queue links agree in both directions");
-            require(order.remaining > 0, "a resting order has quantity left");
-            require(order.remaining <= order.original, "remaining never exceeds original");
-            require(order.side == Side::Buy, "a bid is a buy order");
-            require(order.price == price, "an order sits at its own price");
-            require(order.tif != Tif::IOC && order.tif != Tif::FOK, "IOC and FOK never rest");
+        for (std::size_t n = 0; n < side->size(); ++n) {
+            const Level& level = side->at(n);
+            const Price price = level.price;
+            if (n > 0) {
+                require(side->worse(price, side->at(n - 1).price),
+                        "levels are in price order, best first, and no price appears twice");
+            }
+            require(level.head != kNoOrder, "a level is never empty");
 
-            // The index entry for this id must point at exactly this order.
-            require(index_.slot_of(order.id) == slot, "every resting order is in the index");
+            Qty sum = 0;
+            std::uint32_t ahead = kNoOrder;
+            for (std::uint32_t slot = level.head; slot != kNoOrder; slot = pool_[slot].next) {
+                const Order& order = pool_[slot];
+                require(resting < pool_.size(), "a queue does not loop back on itself");
+                require(order.prev == ahead, "queue links agree in both directions");
+                require(order.remaining > 0, "a resting order has quantity left");
+                require(order.remaining <= order.original, "remaining never exceeds original");
+                require(order.side == expected, "an order is on its own side of the book");
+                require(order.price == price, "an order sits at its own price");
+                require(order.tif != Tif::IOC && order.tif != Tif::FOK, "IOC and FOK never rest");
+                require(index_.slot_of(order.id) == slot, "every resting order is in the index");
 
-            sum += order.remaining;
-            ++resting;
-            ahead = slot;
+                sum += order.remaining;
+                ++resting;
+                ahead = slot;
+            }
+            require(level.tail == ahead, "a level's tail is its last order");
+            require(level.total == sum, "a level's total is the sum of its orders");
         }
-        require(level.tail == ahead, "a level's tail is its last order");
-        require(level.total == sum, "a level's total is the sum of its orders");
-    }
-
-    for (const auto& [price, level] : asks_) {
-        require(level.head != kNoOrder, "a level is never empty");
-        require(level.price == price, "a level knows its own price");
-
-        Qty sum = 0;
-        std::uint32_t ahead = kNoOrder;
-        for (std::uint32_t slot = level.head; slot != kNoOrder; slot = pool_[slot].next) {
-            const Order& order = pool_[slot];
-            require(resting < pool_.size(), "a queue does not loop back on itself");
-            require(order.prev == ahead, "queue links agree in both directions");
-            require(order.remaining > 0, "a resting order has quantity left");
-            require(order.remaining <= order.original, "remaining never exceeds original");
-            require(order.side == Side::Sell, "an ask is a sell order");
-            require(order.price == price, "an order sits at its own price");
-            require(order.tif != Tif::IOC && order.tif != Tif::FOK, "IOC and FOK never rest");
-
-            require(index_.slot_of(order.id) == slot, "every resting order is in the index");
-
-            sum += order.remaining;
-            ++resting;
-            ahead = slot;
-        }
-        require(level.tail == ahead, "a level's tail is its last order");
-        require(level.total == sum, "a level's total is the sum of its orders");
     }
 
     // The other direction: the index holds nothing except the orders found above.

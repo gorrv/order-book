@@ -26,6 +26,7 @@ target_compile_options(order_book PRIVATE ${STRICT})
 
 enable_testing()
 add_executable(ob_tests
+  tests/book_side_test.cpp
   tests/order_book_test.cpp
   tests/order_index_test.cpp
   tests/replay_test.cpp

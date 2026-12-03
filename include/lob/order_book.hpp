@@ -2,8 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
-#include <map>
 #include <optional>
 #include <variant>
 #include <vector>
@@ -103,6 +101,50 @@ struct Level {
     std::uint32_t tail = kNoOrder;  // the newest order
 };
 
+// One side of the book: every price level on that side, in one array.
+//
+// The array is sorted so that the BEST price is last: the highest bid, or the lowest
+// ask. Nearly everything happens at or near the best price, and adding or removing at
+// the end of an array moves nothing, while doing it near the end moves very little.
+//
+// Adding or removing a level can move the others, so a Level& from here is only good
+// until the next level is added or removed.
+class BookSide {
+public:
+    explicit BookSide(Side side) : side_(side) {}
+
+    bool empty() const { return levels_.empty(); }
+    std::size_t size() const { return levels_.size(); }
+
+    // The best level. The side must not be empty.
+    Level& best() { return levels_.back(); }
+    const Level& best() const { return levels_.back(); }
+
+    // Levels counted from the best: at(0) is the best, at(1) the next best, and so on.
+    Level& at(std::size_t n) { return levels_[levels_.size() - 1 - n]; }
+    const Level& at(std::size_t n) const { return levels_[levels_.size() - 1 - n]; }
+
+    // The level at this price, or nullptr if there is none.
+    Level* find(Price price);
+
+    // The level at this price, created empty if it is not there yet.
+    Level& find_or_create(Price price);
+
+    // Removes a level, which must be one of this side's.
+    void erase(Level& level);
+
+    // Is price `a` a worse price than `b` on this side? For bids lower is worse, for
+    // asks higher is worse.
+    bool worse(Price a, Price b) const { return side_ == Side::Buy ? a < b : a > b; }
+
+private:
+    // Where the level at this price is, or where it would go if it is not there.
+    std::vector<Level>::iterator place_for(Price price);
+
+    Side side_;
+    std::vector<Level> levels_;  // worst price first, best price last
+};
+
 class OrderBook {
 public:
     // Optional. Makes room up front for this many orders over the book's lifetime, so
@@ -151,9 +193,13 @@ private:
     void join_back(Level& level, std::uint32_t slot);
     void leave(Level& level, std::uint32_t slot);
 
-    std::map<Price, Level, std::greater<Price>> bids_;
+    // An order's own side of the book, and the side it trades against.
+    BookSide& own_side(Side side) { return side == Side::Buy ? bids_ : asks_; }
+    BookSide& other_side(Side side) { return side == Side::Buy ? asks_ : bids_; }
+    const BookSide& other_side(Side side) const { return side == Side::Buy ? asks_ : bids_; }
 
-    std::map<Price, Level> asks_;
+    BookSide bids_{Side::Buy};
+    BookSide asks_{Side::Sell};
 
     // Every resting order, plus slots that are free to be reused.
     std::vector<Order> pool_;
