@@ -26,6 +26,11 @@ void require(bool ok, const char* rule) {
 
 }  // namespace
 
+void OrderBook::reserve(std::size_t orders) {
+    pool_.reserve(orders);
+    index_.reserve(orders);
+}
+
 void OrderBook::add(const NewOrder& order, std::vector<Event>& events) {
     // Validation. Bad input gets a Rejected event and nothing else happens. The book
     // never crashes or throws on bad input.

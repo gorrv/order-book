@@ -188,6 +188,29 @@ void BM_Replay(benchmark::State& state) {
 }
 BENCHMARK(BM_Replay)->Unit(benchmark::kMillisecond);
 
+// The same, with the book told at the start how many orders to expect, the way a real
+// system would be set up. Making that room is done before the clock starts.
+void BM_ReplayReserved(benchmark::State& state) {
+    const std::vector<stream::Message>& messages = replay_stream();
+    std::vector<Event> events;
+    events.reserve(64);
+    std::optional<OrderBook> book;
+
+    for (auto _ : state) {
+        state.PauseTiming();
+        book.emplace();
+        book->reserve(messages.size());
+        state.ResumeTiming();
+        for (const stream::Message& m : messages) {
+            events.clear();
+            stream::send(*book, m, events);
+        }
+        benchmark::DoNotOptimize(events.data());
+    }
+    state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(messages.size()));
+}
+BENCHMARK(BM_ReplayReserved)->Unit(benchmark::kMillisecond);
+
 // Latency: the same stream with every message timed on its own. An average hides the
 // slow cases, so this reports percentiles. Each figure includes the cost of reading the
 // clock twice, which is reported alongside as clock_ns.
@@ -205,6 +228,7 @@ void BM_ReplayLatency(benchmark::State& state) {
 
     for (auto _ : state) {
         OrderBook book;
+        book.reserve(messages.size());
         taken.clear();
         for (const stream::Message& m : messages) {
             events.clear();

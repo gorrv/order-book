@@ -180,7 +180,7 @@ structures. Measured times are under Performance.
   at most half full. In the million-message replay it grows to 32 MB, and
   looking ids up in a table that no longer fits in the processor's cache is
   now one of the main costs. It also doubles in size as it fills, and each
-  doubling is a pause.
+  doubling is a pause of a few milliseconds unless `reserve` is called first.
 - Cancel pays an O(log L) map lookup to find the order's level. Keeping the
   level's position in the index would make it O(1).
 - A modify to the same price and the same quantity is treated like any other
@@ -206,6 +206,12 @@ Median of five runs, before and after each change.
 | Market order sweeping five levels (ten fills) | 437 ns | about 340 ns | about 175 ns |
 | Replay of one million mixed messages | 86.5 ms | 75.2 ms | 71.4 ms |
 | The same, in messages a second | 11.7 million | 13.3 million | 14.0 million |
+| Slowest single message in the replay | about 1.1 ms | about 1.0 ms | 2.2 to 4.1 ms |
+
+With room reserved at start-up (`OrderBook::reserve`), the replay takes the
+same time, and its slowest single message drops to between 0.1 and 0.2 ms in
+four runs out of five. The fifth had one message of 7.9 ms, which on a machine
+this busy is most likely the benchmark itself being interrupted.
 
 What each change was:
 
@@ -214,6 +220,7 @@ What each change was:
 | Baseline | `std::map` of levels, a `std::list` of orders per level, a `std::unordered_map` index and a `std::unordered_set` of used ids. | A profile of the replay showed roughly 40% of the time going to allocating and freeing memory: three allocations for every order that rests. |
 | Order pool | Orders live in one array and are linked by slot number, so resting an order no longer asks the system for memory, and slots are reused. | Replay about 13% faster. Fills and sweeps gain most, 20 to 25%, because a filled order's memory is no longer freed one at a time. |
 | Order index | One hash table with its entries in a single array replaces the two node-based ones. No allocation per order, and one lookup where there were two. | The small benchmarks roughly halve. The replay gains only about 5% more. Allocation falls to about 14% of its time, but the replay uses 580,000 ids, the table grows to 32 MB, and time now goes to reaching into a table that large and to regrowing it. On a 100,000-message replay, where the table stays small, a message costs 58 ns against 78 ns here. |
+| Reserve at start-up | The pool and the index are sized once, before trading, so neither has to stop and grow. A profile had put regrowing the index at 7% of the replay. | No change in throughput: 72.3 ms without and 71.9 ms with, best of twelve runs each. A table that starts at full size is spread over 32 MB from the first message, which costs what the regrowing saved. What it does remove is the pause. The order index had made the slowest message worse, because doubling one big array is a single long step, and reserving takes that away. |
 
 Tail latency did not change measurably. Across all three versions p99 is about
 210 ns and p99.9 falls anywhere between 290 and 460 ns from one run to the

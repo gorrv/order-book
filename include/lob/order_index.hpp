@@ -26,7 +26,7 @@ public:
     // Records a new id as seen but not resting. Returns false, changing nothing, if the
     // id has been recorded before.
     bool add(std::uint64_t id) {
-        if ((seen_ + 1) * 2 > entries_.size()) grow();
+        if ((seen_ + 1) * 2 > entries_.size()) resize(bits_ + 1);
         Entry& entry = entries_[position(id)];
         if (entry.used) return false;
         entry.id = id;
@@ -62,6 +62,14 @@ public:
         return slot;
     }
 
+    // Makes room for this many ids up front, so that the table does not have to stop and
+    // grow while it is in use.
+    void reserve(std::size_t ids) {
+        unsigned bits = bits_;
+        while ((std::size_t{1} << bits) < ids * 2) ++bits;
+        if (bits > bits_) resize(bits);
+    }
+
     // How many ids are resting, and how many have been seen in total.
     std::size_t resting() const { return resting_; }
     std::size_t seen() const { return seen_; }
@@ -83,11 +91,12 @@ private:
         return at;
     }
 
-    // Doubles the array and puts every entry in its place in the new one.
-    void grow() {
-        std::vector<Entry> old(entries_.size() * 2);
+    // Replaces the array with one of 2^bits entries and puts every entry in its place
+    // in the new one.
+    void resize(unsigned bits) {
+        std::vector<Entry> old(std::size_t{1} << bits);
         old.swap(entries_);
-        ++bits_;
+        bits_ = bits;
         for (const Entry& entry : old) {
             if (entry.used) entries_[position(entry.id)] = entry;
         }

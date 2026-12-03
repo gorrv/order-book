@@ -105,6 +105,11 @@ struct Level {
 
 class OrderBook {
 public:
+    // Optional. Makes room up front for this many orders over the book's lifetime, so
+    // that nothing has to stop and grow while the book is in use. It changes speed only,
+    // never behaviour.
+    void reserve(std::size_t orders);
+
     void add(const NewOrder& order, std::vector<Event>& events);
 
     // Takes a resting order out of the book. Unknown ids are rejected.

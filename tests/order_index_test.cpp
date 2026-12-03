@@ -71,3 +71,21 @@ TEST(OrderIndex, KeepsEverythingAsItGrows) {
     }
     EXPECT_EQ(index.slot_of(0), OrderIndex::kNone);
 }
+
+TEST(OrderIndex, ReservingKeepsWhatIsAlreadyThere) {
+    OrderIndex index;
+    for (std::uint64_t id = 1; id <= 100; ++id) {
+        index.add(id);
+        index.set_slot(id, static_cast<std::uint32_t>(id * 2));
+    }
+
+    index.reserve(50'000);
+    index.reserve(10);  // asking for less than it already has does nothing
+
+    for (std::uint64_t id = 1; id <= 100; ++id) {
+        ASSERT_EQ(index.slot_of(id), static_cast<std::uint32_t>(id * 2));
+    }
+    EXPECT_EQ(index.seen(), 100u);
+    EXPECT_EQ(index.resting(), 100u);
+    EXPECT_TRUE(index.add(101));
+}

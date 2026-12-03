@@ -97,6 +97,24 @@ TEST(Differential, TwentySeedsOfTenThousandMessages) {
     }
 }
 
+// Reserving room up front must change speed only. Two copies of the fast book, one
+// reserved and one not, get the same stream and must emit the same events.
+TEST(Differential, AReservedBookBehavesTheSame) {
+    OrderBook plain, reserved;
+    reserved.reserve(50'000);
+    std::vector<Event> plain_events, reserved_events;
+
+    const std::vector<Message> messages = stream::make_stream(99, 50'000);
+    for (const Message& m : messages) {
+        plain_events.clear();
+        reserved_events.clear();
+        send(plain, m, plain_events);
+        send(reserved, m, reserved_events);
+        ASSERT_EQ(plain_events, reserved_events) << "at " << command_line(m);
+    }
+    reserved.check_invariants();
+}
+
 // The guide's target. Too slow for every run, so it is switched off by default. Run it
 // from a release build with:
 //   ./build/release/ob_tests --gtest_also_run_disabled_tests --gtest_filter='*OneMillion*'
