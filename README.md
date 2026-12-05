@@ -10,6 +10,7 @@ and to have something small enough that I can explain every part of it.
 ## What it does
 
 - Limit and market orders
+- Replays a real exchange feed (Nasdaq TotalView-ITCH 5.0), one book per stock
 - Cancel and modify
 - Time in force: GTC, IOC, FOK and DAY
 - Events out: `Accepted`, `Rejected`, `Fill`, `Cancelled`, `Expired`
@@ -72,6 +73,10 @@ cmake --preset release && cmake --build --preset release
 
 # benchmarks
 ./build/release/ob_bench --benchmark_repetitions=5 --benchmark_report_aggregates_only=true
+
+# a real trading day: download it once (390 MB, kept out of git), then replay it
+scripts/download_itch.sh
+gzip -dc data/20190730.BX_ITCH_50.gz | ./build/release/ob_itch
 ```
 
 ## How it works
@@ -174,6 +179,85 @@ structures. Measured times are under Performance.
 - **Sanitizers.** CI runs every test under AddressSanitizer and
   UndefinedBehaviorSanitizer on Ubuntu, and again in a release build.
 
+## On real market data
+
+The book has been run on a full day of real exchange data: Nasdaq BX on
+30 July 2019, in Nasdaq's TotalView-ITCH 5.0 format. Nasdaq publishes sample
+days free of charge; `scripts/download_itch.sh` fetches one, and the file is
+never committed.
+
+| The day | |
+|---|---|
+| Messages in the file | 28,734,686 |
+| Stocks, each with its own order book | 8,849 |
+| Messages that change a book | 23,821,586 |
+| Orders added | 10,629,593 |
+| Orders replaced | 2,046,443 |
+| Orders deleted | 10,164,658 |
+| Orders partly cancelled | 299,199 |
+| Executions of displayed orders | 679,389 |
+
+The feed is the exchange's account of its own books after it has matched:
+"order 123 was added", "order 123 traded 50 shares", "order 123 was deleted".
+It never shows the incoming order that caused a trade. So for each execution
+the replayer asks the matching engine a question: if an order arrived now
+that could trade exactly that many shares at that price, which resting order
+would you fill? If the engine's answer is the order the exchange executed,
+the trade is made by sending that order through `add`, and the resulting fill
+is checked.
+
+| Result | |
+|---|---|
+| Executions where the engine chose the order the exchange executed, and filled it for the same shares at the same price | 679,389 of 679,389 |
+| Messages about an order the rebuilt book did not have | 0 |
+| Orders added at a price that would have traded against the rebuilt book | 0 |
+| Executions or cancels for more shares than the order had left | 0 |
+| Books that failed `check_invariants()` at the end of the day | 0 of 8,849 |
+
+A second check does not use the order book at all. `scripts/rebuild_levels.py`
+rebuilds the books from the same file with a dictionary of orders and nothing
+else. For ten of the busiest stocks, at 09:30, 12:00 and 15:59:59, its price
+levels and the order book's are identical: every price and every share.
+
+What this does and does not show:
+
+- It shows that the book's price-time priority is the exchange's. Every one
+  of the 679,389 orders Nasdaq BX executed was, at that moment, the oldest
+  order at the best price in the rebuilt book. One order out of place
+  anywhere in the day would have shown up as a disagreement.
+- It does not test how the engine handles real incoming orders, because the
+  feed does not contain them. The incoming order in each trade is invented by
+  the replayer to fit the execution.
+- 2,304 executions happened at a price other than the resting order's own.
+  Those are applied directly, not through the engine, and are not part of
+  the 679,389.
+- 243,778 trades were against orders that were never displayed. They are
+  counted as volume and do not touch the book, which holds displayed orders
+  only.
+
+Replaying the whole file through 8,849 books takes about 12 seconds of
+processor time, 2.4 million messages a second. That was measured with a game
+running on the same machine, so it is a floor, not a benchmark.
+
+Rebuilding the books also gives the market's own statistics. Average best
+bid and ask over regular hours, 09:30 to 16:00, weighted by how long each
+state lasted:
+
+| Stock | Book messages | Executions | Shares traded | Average price | Average spread | In basis points |
+|---|---|---|---|---|---|---|
+| SPY | 260,307 | 2,822 | 736,541 | $300.61 | 4.2 cents | 1.4 |
+| IWM | 237,717 | 2,450 | 452,867 | $156.67 | 3.4 cents | 2.1 |
+| AAPL | 190,824 | 2,223 | 228,723 | $208.54 | 20.5 cents | 9.8 |
+| QQQ | 176,557 | 968 | 236,284 | $193.85 | 4.1 cents | 2.1 |
+| MSFT | 138,936 | 1,630 | 180,596 | $140.66 | 11.7 cents | 8.3 |
+| GDX | 119,551 | 2,796 | 739,494 | $27.83 | 2.0 cents | 7.3 |
+
+These are the spreads on Nasdaq BX alone, a small exchange, which is why they
+are wider than the one cent these stocks usually show across all US
+exchanges combined. Across the whole day, 10.6 million orders were added and
+0.68 million executions took place, about sixteen orders added for every
+execution. Most orders are cancelled or replaced without ever trading.
+
 ## Known limits
 
 - One instrument, one thread, no networking.
@@ -269,10 +353,18 @@ include/lob/order_index.hpp   the hash table from order id to resting order
 include/lob/replay.hpp        text commands in, text events out
 src/replay.cpp
 tools/replay_main.cpp         the ob_replay program
+include/lob/itch.hpp          reader for Nasdaq's TotalView-ITCH 5.0 feed
+src/itch.cpp
+include/lob/itch_replay.hpp   rebuilds one order book per stock from the feed
+src/itch_replay.cpp
+tools/itch_main.cpp           the ob_itch program
+scripts/download_itch.sh      downloads a day of real exchange data into data/
+scripts/rebuild_levels.py     rebuilds the books without the order book, as a check
 tests/order_book_test.cpp     scenario tests
 tests/book_side_test.cpp      tests for one side's array of price levels
 tests/order_index_test.cpp    tests for the hash table
 tests/replay_test.cpp         replay and golden-file tests
+tests/itch_test.cpp           tests for the feed reader and the replayer
 tests/reference_book.*        the slow reference book
 tests/differential_test.cpp   random comparison against the reference book
 tests/message_stream.hpp      the seeded message generator, shared with the benchmarks

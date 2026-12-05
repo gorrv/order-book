@@ -271,6 +271,20 @@ Depth OrderBook::depth(std::size_t n) const {
     return out;
 }
 
+std::optional<OrderView> OrderBook::order(OrderId id) const {
+    const std::uint32_t slot = index_.slot_of(id);
+    if (slot == kNoOrder) return std::nullopt;
+    const Order& resting = pool_[slot];
+    return OrderView{resting.id, resting.side, resting.price, resting.remaining};
+}
+
+std::optional<OrderView> OrderBook::next_to_trade(Side side) const {
+    const BookSide& levels = side == Side::Buy ? bids_ : asks_;
+    if (levels.empty()) return std::nullopt;
+    const Order& first = pool_[levels.best().head];
+    return OrderView{first.id, first.side, first.price, first.remaining};
+}
+
 void OrderBook::rest(const NewOrder& order, Qty remaining) {
     const std::uint32_t slot = take_slot();
     Order& resting = pool_[slot];

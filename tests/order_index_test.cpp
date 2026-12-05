@@ -27,6 +27,17 @@ TEST(OrderIndex, AnIdThatWasNeverAddedIsNotResting) {
     EXPECT_EQ(index.release(2), OrderIndex::kNone);
 }
 
+TEST(OrderIndex, AskingWhetherAnIdIsKnownDoesNotAddIt) {
+    OrderIndex index;
+    index.add(1);
+
+    EXPECT_TRUE(index.contains(1));
+    EXPECT_FALSE(index.contains(2));
+    EXPECT_FALSE(index.contains(2));  // still not there after being asked about
+    EXPECT_TRUE(index.add(2));
+    EXPECT_EQ(index.seen(), 2u);
+}
+
 TEST(OrderIndex, RestingAndReleasing) {
     OrderIndex index;
     index.add(1);

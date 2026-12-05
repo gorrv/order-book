@@ -36,6 +36,9 @@ public:
         return true;
     }
 
+    // Has this id ever been added? Looking does not add it.
+    bool contains(std::uint64_t id) const { return entries_[position(id)].used; }
+
     // Where the order with this id is resting, or kNone if it is not resting (or the id
     // has never been seen).
     std::uint32_t slot_of(std::uint64_t id) const {

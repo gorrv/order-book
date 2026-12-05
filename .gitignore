@@ -3,3 +3,5 @@ cmake-build-*/
 .idea/
 CMakeUserPresets.json
 .DS_Store
+# Downloaded market data. Fetched by scripts/download_itch.sh, never committed.
+/data/

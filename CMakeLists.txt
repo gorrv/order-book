@@ -20,13 +20,18 @@ FetchContent_MakeAvailable(googletest benchmark)
 # Strict warnings on your own targets only
 set(STRICT -Wall -Wextra -Wpedantic -Wconversion -Werror)
 
-add_library(order_book src/order_book.cpp src/replay.cpp)
+add_library(order_book
+  src/order_book.cpp
+  src/replay.cpp
+  src/itch.cpp
+  src/itch_replay.cpp)
 target_include_directories(order_book PUBLIC include)
 target_compile_options(order_book PRIVATE ${STRICT})
 
 enable_testing()
 add_executable(ob_tests
   tests/book_side_test.cpp
+  tests/itch_test.cpp
   tests/order_book_test.cpp
   tests/order_index_test.cpp
   tests/replay_test.cpp
@@ -47,3 +52,7 @@ target_compile_options(ob_bench PRIVATE ${STRICT})
 add_executable(ob_replay tools/replay_main.cpp)
 target_link_libraries(ob_replay PRIVATE order_book)
 target_compile_options(ob_replay PRIVATE ${STRICT})
+
+add_executable(ob_itch tools/itch_main.cpp)
+target_link_libraries(ob_itch PRIVATE order_book)
+target_compile_options(ob_itch PRIVATE ${STRICT})

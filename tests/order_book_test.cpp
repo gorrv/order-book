@@ -907,3 +907,37 @@ TEST(Invariants, HoldForTheSampleBookThroughEveryKindOfMessage) {
     book.end_of_session(events);
     book.check_invariants();
 }
+
+// ---- Looking at resting orders ----
+
+TEST(Looking, AnOrderCanBeFoundByItsId) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    EXPECT_EQ(book.order(9), (OrderView{.id = 9, .side = Side::Sell, .price = 5003, .remaining = 150}));
+    EXPECT_FALSE(book.order(999).has_value());
+
+    book.add(limit(20, Side::Sell, 4998, 260), events);  // fills #8, and 60 of #14
+    book.check_invariants();
+    EXPECT_FALSE(book.order(8).has_value());
+    EXPECT_EQ(book.order(14), (OrderView{.id = 14, .side = Side::Buy, .price = 4999, .remaining = 60}));
+    EXPECT_FALSE(book.order(20).has_value());  // fully filled, so it never rested
+}
+
+TEST(Looking, NextToTradeIsTheOldestOrderAtTheBestPrice) {
+    OrderBook book = sample_book();
+    std::vector<Event> events;
+
+    EXPECT_EQ(book.next_to_trade(Side::Buy), (OrderView{.id = 8, .side = Side::Buy, .price = 4999, .remaining = 200}));
+    EXPECT_EQ(book.next_to_trade(Side::Sell), (OrderView{.id = 7, .side = Side::Sell, .price = 5002, .remaining = 100}));
+
+    book.cancel(8, events);
+    book.check_invariants();
+    EXPECT_EQ(book.next_to_trade(Side::Buy), (OrderView{.id = 14, .side = Side::Buy, .price = 4999, .remaining = 120}));
+
+    book.cancel(14, events);
+    book.check_invariants();
+    EXPECT_EQ(book.next_to_trade(Side::Buy), (OrderView{.id = 5, .side = Side::Buy, .price = 4998, .remaining = 300}));
+
+    EXPECT_FALSE(OrderBook().next_to_trade(Side::Buy).has_value());
+}

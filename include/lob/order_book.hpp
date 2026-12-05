@@ -101,6 +101,15 @@ struct Level {
     std::uint32_t tail = kNoOrder;  // the newest order
 };
 
+// A resting order as seen from outside the book.
+struct OrderView {
+    OrderId id;
+    Side side;
+    Price price;
+    Qty remaining;
+    bool operator==(const OrderView&) const = default;
+};
+
 // One side of the book: every price level on that side, in one array.
 //
 // The array is sorted so that the BEST price is last: the highest bid, or the lowest
@@ -166,6 +175,13 @@ public:
     std::optional<Price> best_bid() const;
     std::optional<Price> best_ask() const;
     Depth depth(std::size_t n) const;
+
+    // A resting order, looked up by id. Nothing if no order with that id is resting.
+    std::optional<OrderView> order(OrderId id) const;
+
+    // The order that would trade first on this side: the oldest order at the best price.
+    // Nothing if the side is empty.
+    std::optional<OrderView> next_to_trade(Side side) const;
 
     // Inspects the whole book and stops the program if anything is inconsistent.
     // For tests: call it after every message. Too slow for benchmarks.
